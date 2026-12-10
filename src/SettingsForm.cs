@@ -29,14 +29,14 @@ namespace KeyboardPeek
         private readonly Button resetButton = Command("恢复默认设置"), saveButton = Command("保存");
         private readonly ShortcutBox shortcut;
         private readonly RadioButton hold, keep;
-        private readonly CheckBox closeOnFocusLoss;
+        private readonly CheckBox closeOnFocusLoss, startOnLogin;
         private readonly Func<Hotkey, string> probe;
-        private readonly Func<Settings, string> save;
+        private readonly Func<Settings, bool?, string> save;
         private Settings savedOptions = Settings.Defaults;
         private Font bodyFont, titleFont, shortcutFont;
         private int layoutDpi;
 
-        internal SettingsForm(Icon icon, Func<Hotkey, string> probe, Func<Settings, string> save)
+        internal SettingsForm(Icon icon, Func<Hotkey, string> probe, Func<Settings, bool?, string> save)
         {
             this.probe = probe;
             this.save = save;
@@ -68,11 +68,12 @@ namespace KeyboardPeek
             modes.Controls.Add(hold);
             modes.Controls.Add(keep);
             closeOnFocusLoss = new CheckBox { Text = "保留的预览失焦时自动关闭", AutoSize = true };
+            startOnLogin = new CheckBox { Text = "登录 Windows 后自动启动", AutoSize = true };
             keep.CheckedChanged += delegate { closeOnFocusLoss.Enabled = keep.Checked; };
 
             content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             foreach (Control control in new Control[] { title, introduction, shortcutCaption, shortcutRow, status,
-                modes, closeOnFocusLoss, keepHint })
+                modes, closeOnFocusLoss, keepHint, startOnLogin })
             {
                 int row = content.RowCount++;
                 content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -86,13 +87,16 @@ namespace KeyboardPeek
             actions.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             saveButton.Click += delegate
             {
-                if (TrySave(new Settings(savedOptions.Shortcut, keep.Checked, closeOnFocusLoss.Checked)))
+                if (TrySave(new Settings(savedOptions.Shortcut, keep.Checked, closeOnFocusLoss.Checked),
+                    startOnLogin.Enabled ? (bool?)startOnLogin.Checked : null))
                     ShowStatus("已保存。", false);
             };
             resetButton.Click += delegate
             {
-                if (!TrySave(Settings.Defaults)) return;
+                if (!TrySave(Settings.Defaults, false)) return;
                 DisplayOptions(Settings.Defaults);
+                startOnLogin.Checked = false;
+                startOnLogin.Enabled = true;
                 ShowStatus("已恢复默认设置。", false);
             };
             resetButton.Anchor = AnchorStyles.Left;
@@ -197,6 +201,7 @@ namespace KeyboardPeek
             hold.Margin = new Padding(0, 0, Dip(16), Dip(4));
             keep.Margin = Below(4);
             closeOnFocusLoss.Margin = Below(10);
+            keepHint.Margin = Below(9);
             foreach (Button button in new[] { editShortcut, doneShortcut, check, resetButton, saveButton })
             {
                 button.MinimumSize = new Size(Dip(88), Dip(29));
@@ -268,10 +273,15 @@ namespace KeyboardPeek
             if (shortcutFont != null) shortcutFont.Dispose();
         }
 
-        internal void LoadOptions(Settings settings, string notice)
+        internal void LoadOptions(Settings settings, string notice, StartupState? login = StartupState.Disabled)
         {
             DisplayOptions(settings);
-            ShowStatus(notice ?? "点「编辑快捷键」录入新的组合。", notice != null);
+            startOnLogin.Enabled = login.HasValue;
+            startOnLogin.Checked = login.HasValue && login.Value != StartupState.Disabled;
+            string hint = login == StartupState.OtherPath
+                ? "登录启动项指向旧位置。点「保存」后会使用当前程序。"
+                : "点「编辑快捷键」录入新的组合。";
+            ShowStatus(notice ?? hint, notice != null);
         }
 
         private void DisplayOptions(Settings settings)
@@ -307,9 +317,9 @@ namespace KeyboardPeek
             editShortcut.Focus();
         }
 
-        private bool TrySave(Settings candidate)
+        private bool TrySave(Settings candidate, bool? login = null)
         {
-            string error = save(candidate);
+            string error = save(candidate, login);
             if (error != null)
             {
                 ShowStatus(error, true);

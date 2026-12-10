@@ -41,6 +41,7 @@ namespace KeyboardPeek
                 }
                 if (args.Length == 1 && args[0] == "--interactive") CheckInteractive();
                 else if (args.Length == 1 && args[0] == "--settings") CheckSettingsWindow();
+                else if (args.Length == 2 && args[0] == "--startup") checks += StartupChecks.Run(args[1]);
                 else if (args.Length == 1 && args[0] == "--desktop") CheckDesktop();
                 else if (args.Length == 1 && args[0] == "--pdf-placement") CheckPdfPlacement();
                 else if (args.Length == 1 && args[0] == "--preview-formats")
@@ -58,7 +59,7 @@ namespace KeyboardPeek
                         LocalPreviewChecks.RunLargeOffice() + LocalPreviewChecks.RunFormattedOffice() + AddedPreviewChecks.Run() +
                         LocalPreviewChecks.RunIssues() + LocalPreviewChecks.RunVisio() + LocalPreviewChecks.RunPowerPoint();
                 }
-                else throw new ArgumentException("Expected --interactive, --settings, --desktop, --pdf-placement, --preview-formats, --pdf-worker <app>, --layout [image directory], or no arguments.");
+                else throw new ArgumentException("Expected --interactive, --settings, --startup <app>, --desktop, --pdf-placement, --preview-formats, --pdf-worker <app>, --layout [image directory], or no arguments.");
                 Console.WriteLine("{0} checks passed.", checks);
                 return 0;
             }
@@ -117,7 +118,8 @@ namespace KeyboardPeek
             string secondSample = Path.Combine(folder, "second.txt");
             File.WriteAllText(secondSample, "second");
             IntPtr explorer = IntPtr.Zero;
-            using (var app = new TrayApp(config))
+            using (var login = new StartupFixture())
+            using (var app = new TrayApp(config, login.Registration))
             using (var probe = new HotkeyWindow(delegate { }, delegate { }))
             using (var guard = new Form { Text = "KeyboardPeek test window" })
             {
@@ -131,7 +133,7 @@ namespace KeyboardPeek
                         "report an actual duplicate and reject saving it");
                     Check(!File.Exists(config), "conflicting settings are not persisted");
                     probe.Release();
-                    CheckSettingsInput(app, probe, config, custom);
+                    CheckSettingsInput(app, probe, config, custom, login.Registration);
 
                     using (Process.Start("explorer.exe", "/select," + Preview.QuoteItemPath(sample))) { }
                     Wait(() => (explorer = FindExplorer(folder)) != IntPtr.Zero, "test Explorer opened");
@@ -194,7 +196,8 @@ namespace KeyboardPeek
             }
         }
 
-        private static void CheckSettingsInput(TrayApp app, HotkeyWindow probe, string config, Hotkey custom)
+        private static void CheckSettingsInput(TrayApp app, HotkeyWindow probe, string config, Hotkey custom,
+            StartupRegistration login)
         {
             app.ShowSettings();
             var form = System.Windows.Forms.Application.OpenForms[System.Windows.Forms.Application.OpenForms.Count - 1] as SettingsForm;
@@ -207,9 +210,10 @@ namespace KeyboardPeek
             var reset = FindControl<System.Windows.Forms.Button>(form, c => c.Text == "恢复默认设置");
             var keep = FindControl<RadioButton>(form, c => c.Text == "按下预览，松开保留");
             var blur = FindControl<CheckBox>(form, c => c.Text == "保留的预览失焦时自动关闭");
+            var startup = FindControl<CheckBox>(form, c => c.Text == "登录 Windows 后自动启动");
             var status = FindControl<System.Windows.Forms.Label>(form, c => c.AccessibleName == "快捷键状态");
             Check(input != null && edit != null && done != null && reset != null && save != null &&
-                keep != null && blur != null && status != null, "settings controls are available");
+                keep != null && blur != null && startup != null && status != null, "settings controls are available");
             Check(edit.Visible && !done.Visible && !input.TabStop && form.ControlBox &&
                 FindControl<System.Windows.Forms.Button>(form, c => c.Text == "关闭") == null, "normal mode exposes the requested controls");
             input.Focus();
@@ -218,6 +222,9 @@ namespace KeyboardPeek
 
             keep.Checked = true;
             blur.Checked = true;
+            Check(!startup.Checked && login.Read() == StartupState.Disabled, "login startup is off by default");
+            startup.Checked = true;
+            Check(login.Read() == StartupState.Disabled, "startup change is pending before Save");
             edit.PerformClick();
             Check(!edit.Visible && done.Visible && input.Focused && !save.Enabled, "edit explicitly starts focused capture");
             Tap(new Hotkey(Modifiers.None, Keys.P), form.Handle);
@@ -240,14 +247,16 @@ namespace KeyboardPeek
             string notice;
             var saved = Settings.Load(config, out notice);
             Check(saved.Shortcut.Equals(custom) && !saved.Keep && !saved.CloseOnFocusLoss && notice == null &&
-                edit.Visible && !done.Visible, "Done saves only the shortcut and exits capture");
+                login.Read() == StartupState.Disabled && edit.Visible && !done.Visible, "Done saves only the shortcut and exits capture");
             save.PerformClick();
             saved = Settings.Load(config, out notice);
-            Check(saved.Shortcut.Equals(custom) && saved.Keep && saved.CloseOnFocusLoss, "Save applies the pending preview options");
+            Check(saved.Shortcut.Equals(custom) && saved.Keep && saved.CloseOnFocusLoss &&
+                login.Read() == StartupState.Enabled, "Save applies the pending preview and login startup options");
             reset.PerformClick();
             saved = Settings.Load(config, out notice);
             Check(saved.Shortcut.Equals(Hotkey.Default) && !saved.Keep && !saved.CloseOnFocusLoss &&
-                !keep.Checked && !blur.Checked && input.Text == Hotkey.Default.ToString(), "reset restores all defaults");
+                !keep.Checked && !blur.Checked && !startup.Checked && login.Read() == StartupState.Disabled &&
+                input.Text == Hotkey.Default.ToString(), "reset restores all defaults");
             form.Hide();
         }
 
@@ -256,9 +265,11 @@ namespace KeyboardPeek
             string path = Path.Combine(Path.GetTempPath(), "KeyboardPeek-" + Guid.NewGuid().ToString("N") + ".settings");
             try
             {
-                using (var app = new TrayApp(path))
+                using (var login = new StartupFixture())
+                using (var app = new TrayApp(path, login.Registration))
                 using (var probe = new HotkeyWindow(delegate { }, delegate { }))
-                    CheckSettingsInput(app, probe, path, new Hotkey(Modifiers.Ctrl | Modifiers.Alt | Modifiers.Shift, Keys.F11));
+                    CheckSettingsInput(app, probe, path, new Hotkey(Modifiers.Ctrl | Modifiers.Alt | Modifiers.Shift, Keys.F11),
+                        login.Registration);
             }
             finally { File.Delete(path); }
         }

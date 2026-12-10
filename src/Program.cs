@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Security;
 using System.Threading;
 using System.Windows.Forms;
 using TrackpadForceClick;
@@ -9,8 +10,8 @@ using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("键盘文件预览")]
 [assembly: AssemblyProduct("KeyboardPeek")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.2.1.0")]
+[assembly: AssemblyFileVersion("0.2.1.0")]
 
 namespace KeyboardPeek
 {
@@ -22,13 +23,15 @@ namespace KeyboardPeek
         internal static void Main(string[] args)
         {
             if (LocalPreviewPdf.RunWorkerIfRequested(args)) return;
+            bool trayOnly = Array.IndexOf(args, StartupRegistration.TrayArgument) >= 0;
             bool first;
             using (var instance = new Mutex(true, @"Local\KeyboardPeek", out first))
             {
                 if (!first)
                 {
-                    MessageBox.Show("键盘文件预览已在任务栏通知区域运行。", Title,
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (!trayOnly)
+                        MessageBox.Show("键盘文件预览已在任务栏通知区域运行。", Title,
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
                 Application.EnableVisualStyles();
@@ -36,7 +39,7 @@ namespace KeyboardPeek
                 string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "KeyboardPeek.settings");
                 using (var app = new TrayApp(path))
                 {
-                    app.ShowSettings();
+                    if (!trayOnly) app.ShowSettings();
                     Application.Run(app);
                 }
             }
@@ -46,6 +49,7 @@ namespace KeyboardPeek
     internal sealed class TrayApp : ApplicationContext
     {
         private readonly string settingsPath;
+        private readonly StartupRegistration startup;
         private readonly HotkeyWindow hotkeys;
         private readonly NotifyIcon tray;
         private readonly ContextMenuStrip menu;
@@ -58,9 +62,10 @@ namespace KeyboardPeek
         private string scopeError, loadNotice;
         private bool exiting;
 
-        internal TrayApp(string settingsPath)
+        internal TrayApp(string settingsPath, StartupRegistration startup = null)
         {
             this.settingsPath = settingsPath;
+            this.startup = startup ?? new StartupRegistration(Application.ExecutablePath);
             options = Settings.Load(settingsPath, out loadNotice);
             releaseTimer = new Timer { Interval = 15 };
             releaseTimer.Tick += delegate { CheckHeldPreview(); };
@@ -100,19 +105,32 @@ namespace KeyboardPeek
                 settings.VisibleChanged += delegate { RefreshScope(); };
             }
             if (!settings.Visible)
-                settings.LoadOptions(options, loadNotice ?? scopeError ?? hotkeys.Probe(options.Shortcut));
+            {
+                string notice = loadNotice ?? scopeError ?? hotkeys.Probe(options.Shortcut);
+                StartupState? login = null;
+                try { login = startup.Read(); }
+                catch (IOException e) { notice = "无法读取登录启动项。" + e.Message; }
+                catch (UnauthorizedAccessException e) { notice = "无法读取登录启动项。" + e.Message; }
+                catch (SecurityException e) { notice = "无法读取登录启动项。" + e.Message; }
+                settings.LoadOptions(options, notice, login);
+            }
             loadNotice = null;
             settings.Show();
             settings.Activate();
         }
 
-        internal string ApplySettings(Settings candidate)
+        internal string ApplySettings(Settings candidate, bool? startOnLogin = null)
         {
             string error = hotkeys.Probe(candidate.Shortcut);
             if (error != null) return error;
-            try { candidate.Save(settingsPath); }
+            try
+            {
+                if (startOnLogin.HasValue) startup.Save(startOnLogin.Value, () => candidate.Save(settingsPath));
+                else candidate.Save(settingsPath);
+            }
             catch (IOException e) { return "无法保存设置。" + e.Message; }
             catch (UnauthorizedAccessException e) { return "无法保存设置。" + e.Message; }
+            catch (SecurityException e) { return "无法保存设置。" + e.Message; }
 
             if (!options.Shortcut.Equals(candidate.Shortcut) || options.Keep != candidate.Keep) ClosePreview();
             options = candidate;
