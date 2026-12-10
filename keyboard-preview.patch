@@ -1,0 +1,65 @@
+diff --git a/src/PreviewPreparation.cs b/src/PreviewPreparation.cs
+--- a/src/PreviewPreparation.cs
++++ b/src/PreviewPreparation.cs
+@@ -69,3 +69,4 @@
+         internal bool Desktop;
+         internal bool CommonPicker;
++        internal bool KeyboardSelection { get; set; }
+         internal System.Windows.Rect PickerRowBounds = System.Windows.Rect.Empty;
+diff --git a/src/PreviewSession.cs b/src/PreviewSession.cs
+--- a/src/PreviewSession.cs
++++ b/src/PreviewSession.cs
+@@ -186,4 +186,8 @@
+                 if (obj == 0 && child == 0 && (kind == ObjectDestroyed || kind == ObjectHidden) &&
+-                    (window == target.Foreground || window == target.ShellView)) Close();
++                    (window == target.Foreground || window == target.ShellView))
++                {
++                    if (target.KeyboardSelection && keptAfterRelease && !dismissRetainedOnFocusLoss) return;
++                    Close();
++                }
+             };
+             pickerWindowHook = Native.SetWinEventHook(ObjectDestroyed, ObjectHidden, IntPtr.Zero,
+@@ -1197,5 +1201,10 @@
+             SetCloseOnFocusLoss(enabled, justReleased: false);
+         }
+ 
++        internal void CheckRetainedFocus(IntPtr foreground)
++        {
++            ObserveRetainedFocus(true, foreground, Environment.TickCount);
++        }
++
+         private void SetCloseOnFocusLoss(bool enabled, bool justReleased)
+         {
+diff --git a/src/ShellSelection.cs b/src/ShellSelection.cs
+--- a/src/ShellSelection.cs
++++ b/src/ShellSelection.cs
+@@ -243,5 +243,3 @@
+             }
+-            var browser = LocateBrowser(target);
+-            if (browser == null) { ResetCache(); issue = SelectionIssue.ViewPending; return null; }
+-            string path = ReadSelectedItem(browser, target, out issue);
++            string path = ReadActiveSelection(target, out issue);
+             if (path == null) return null;
+@@ -726,4 +724,11 @@
+         }
+ 
++        internal static string ReadActiveSelection(PreviewTarget target, out SelectionIssue issue)
++        {
++            var browser = LocateBrowser(target);
++            if (browser == null) ResetCache();
++            return ReadSelectedItem(browser, target, out issue);
++        }
++
+         private static string ReadSelectedItem(object browser, PreviewTarget target, out SelectionIssue issue)
+         {
+diff --git a/src/LocalPreviewSevenZip.cs b/src/LocalPreviewSevenZip.cs
+--- a/src/LocalPreviewSevenZip.cs
++++ b/src/LocalPreviewSevenZip.cs
+@@ -60,5 +60,6 @@
+         internal static string SevenZipPath()
+         {
+ #if SURFACE_PEN_PEEK
+-            // The pen release uses the machine's installed copy of 7-Zip.
++            string bundled = BundledSevenZipPath();
++            if (bundled != null) return bundled;
+             foreach (var location in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })

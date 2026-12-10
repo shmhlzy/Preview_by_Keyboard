@@ -1,0 +1,12 @@
+/bin/
+/obj/
+/release/
+/tools/
+/.vs/
+KeyboardPeek.settings
+*.user
+*.exe
+*.dll
+*.pdb
+*.log
+*.zip

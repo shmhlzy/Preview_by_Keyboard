@@ -1,0 +1,255 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+using TrackpadForceClick;
+using Timer = System.Windows.Forms.Timer;
+
+[assembly: AssemblyTitle("键盘文件预览")]
+[assembly: AssemblyProduct("KeyboardPeek")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
+
+namespace KeyboardPeek
+{
+    internal static class Program
+    {
+        internal const string Title = "键盘文件预览";
+
+        [STAThread]
+        internal static void Main(string[] args)
+        {
+            if (LocalPreviewPdf.RunWorkerIfRequested(args)) return;
+            bool first;
+            using (var instance = new Mutex(true, @"Local\KeyboardPeek", out first))
+            {
+                if (!first)
+                {
+                    MessageBox.Show("键盘文件预览已在任务栏通知区域运行。", Title,
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "KeyboardPeek.settings");
+                using (var app = new TrayApp(path))
+                {
+                    app.ShowSettings();
+                    Application.Run(app);
+                }
+            }
+        }
+    }
+
+    internal sealed class TrayApp : ApplicationContext
+    {
+        private readonly string settingsPath;
+        private readonly HotkeyWindow hotkeys;
+        private readonly NotifyIcon tray;
+        private readonly ContextMenuStrip menu;
+        private readonly Icon icon;
+        private readonly Timer releaseTimer, scopeTimer;
+        private Settings options;
+        private SettingsForm settings;
+        private PreviewSession preview;
+        private IntPtr previewSource, scope;
+        private string scopeError, loadNotice;
+        private bool exiting;
+
+        internal TrayApp(string settingsPath)
+        {
+            this.settingsPath = settingsPath;
+            options = Settings.Load(settingsPath, out loadNotice);
+            releaseTimer = new Timer { Interval = 15 };
+            releaseTimer.Tick += delegate { CheckHeldPreview(); };
+            hotkeys = new HotkeyWindow(ActivatePreview, RefreshScope);
+            icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? (Icon)SystemIcons.Application.Clone();
+            menu = new ContextMenuStrip();
+            menu.Items.Add("设置", null, delegate { ShowSettings(); });
+            menu.Items.Add("收起预览", null, delegate { ClosePreview(); RefreshScope(); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出", null, delegate { ExitThread(); });
+            tray = new NotifyIcon { Icon = icon, ContextMenuStrip = menu, Visible = true };
+            tray.DoubleClick += delegate { ShowSettings(); };
+            tray.BalloonTipClicked += delegate { ShowSettings(); };
+            UpdateTrayText();
+            // Foreground notifications can be missed when another process switches
+            // windows with attached input queues. Reconcile the actual foreground.
+            scopeTimer = new Timer { Interval = 120 };
+            scopeTimer.Tick += delegate
+            {
+                RefreshScope();
+                var active = CurrentPreview;
+                if (active != null && options.Keep && options.CloseOnFocusLoss)
+                    active.CheckRetainedFocus(Native.GetForegroundWindow());
+            };
+            scopeTimer.Start();
+            RefreshScope();
+        }
+
+        internal PreviewSession CurrentPreview { get { return preview != null && !preview.IsClosed ? preview : null; } }
+        internal string PreviewStatus { get; private set; }
+
+        internal void ShowSettings()
+        {
+            if (settings == null)
+            {
+                settings = new SettingsForm(icon, hotkeys.Probe, ApplySettings);
+                settings.VisibleChanged += delegate { RefreshScope(); };
+            }
+            if (!settings.Visible)
+                settings.LoadOptions(options, loadNotice ?? scopeError ?? hotkeys.Probe(options.Shortcut));
+            loadNotice = null;
+            settings.Show();
+            settings.Activate();
+        }
+
+        internal string ApplySettings(Settings candidate)
+        {
+            string error = hotkeys.Probe(candidate.Shortcut);
+            if (error != null) return error;
+            try { candidate.Save(settingsPath); }
+            catch (IOException e) { return "无法保存设置。" + e.Message; }
+            catch (UnauthorizedAccessException e) { return "无法保存设置。" + e.Message; }
+
+            if (!options.Shortcut.Equals(candidate.Shortcut) || options.Keep != candidate.Keep) ClosePreview();
+            options = candidate;
+            if (options.Keep && CurrentPreview != null)
+                preview.SetCloseOnFocusLoss(options.CloseOnFocusLoss);
+            scope = IntPtr.Zero;
+            scopeError = null;
+            UpdateTrayText();
+            RefreshScope();
+            return null;
+        }
+
+        private void RefreshScope()
+        {
+            if (exiting || tray == null) return;
+            IntPtr foreground = Native.GetForegroundWindow();
+            if (!options.Keep && CurrentPreview != null && foreground != previewSource)
+                ClosePreview();
+
+            if (!IsPreviewWindow(foreground) && !KeyboardSelection.AllowsHotkey(foreground))
+            {
+                hotkeys.Release();
+                scope = IntPtr.Zero;
+                if (scopeError != null)
+                {
+                    scopeError = null;
+                    UpdateTrayText();
+                }
+                return;
+            }
+            if (scope == foreground) return;
+            // Registering again while the same chord is down can turn key repeat into a new activation.
+            if (!hotkeys.IsRegistered(options.Shortcut) && options.Shortcut.IsHeld())
+            {
+                hotkeys.Release();
+                return;
+            }
+            scope = foreground;
+            scopeError = hotkeys.Acquire(options.Shortcut);
+            UpdateTrayText();
+            if (scopeError != null)
+                tray.ShowBalloonTip(4000, Program.Title, scopeError, ToolTipIcon.Warning);
+        }
+
+        private bool IsPreviewWindow(IntPtr foreground)
+        {
+            IntPtr window = CurrentPreview == null ? IntPtr.Zero : preview.WindowHandle;
+            return window != IntPtr.Zero &&
+                (foreground == window || (foreground != IntPtr.Zero && Native.GetAncestor(foreground, 3) == window));
+        }
+
+        private void ActivatePreview()
+        {
+            IntPtr foreground = Native.GetForegroundWindow();
+            bool inPreview = IsPreviewWindow(foreground);
+            PreviewTarget target = inPreview ? null : KeyboardSelection.Capture(foreground);
+            if (!inPreview && target == null) return;
+
+            if (options.Keep && CurrentPreview != null)
+            {
+                ClosePreview();
+                RefreshScope();
+                return;
+            }
+            if (target == null || (!options.Keep && !options.Shortcut.IsHeld())) return;
+            ClosePreview();
+            var openingOptions = options;
+            previewSource = foreground;
+            PreviewStatus = null;
+            var preparation = new PreviewPreparation(target, false, KeyboardSelection.Read,
+                item => KeyboardSelection.SameSource(item) && (openingOptions.Keep || openingOptions.Shortcut.IsHeld()));
+            PreviewSession opening = null;
+            opening = Preview.TryOpen(target, preparation, ReportPreviewStatus, delegate
+            {
+                if (!openingOptions.Keep) return;
+                if (opening.KeepAfterRelease()) opening.SetCloseOnFocusLoss(options.CloseOnFocusLoss);
+                else ClosePreview();
+            });
+            preview = opening;
+            if (!openingOptions.Keep) releaseTimer.Start();
+        }
+
+        private void ReportPreviewStatus(string status)
+        {
+            PreviewStatus = status;
+            if (status == SelectionWakeRetry.Describe(SelectionIssue.SelectionPending) ||
+                status == SelectionWakeRetry.Describe(SelectionIssue.Multiple))
+                tray.ShowBalloonTip(2500, Program.Title, "请在文件列表中选中一个文件或文件夹。", ToolTipIcon.Info);
+        }
+
+        private void CheckHeldPreview()
+        {
+            if (CurrentPreview == null || !options.Shortcut.IsHeld())
+            {
+                ClosePreview();
+                RefreshScope();
+            }
+        }
+
+        private void ClosePreview()
+        {
+            releaseTimer.Stop();
+            var previous = preview;
+            preview = null;
+            previewSource = IntPtr.Zero;
+            if (previous != null) previous.Close();
+        }
+
+        private void UpdateTrayText()
+        {
+            tray.Text = Program.Title + "  " + options.Shortcut + (scopeError == null ? "" : "（快捷键不可用）");
+        }
+
+        protected override void ExitThreadCore()
+        {
+            exiting = true;
+            ClosePreview();
+            tray.Visible = false;
+            base.ExitThreadCore();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                exiting = true;
+                ClosePreview();
+                hotkeys.Dispose();
+                scopeTimer.Dispose();
+                releaseTimer.Dispose();
+                if (settings != null) settings.Dispose();
+                tray.Dispose();
+                menu.Dispose();
+                icon.Dispose();
+                PeekImageWindow.Shutdown();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}
