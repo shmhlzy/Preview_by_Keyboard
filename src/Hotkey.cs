@@ -43,6 +43,8 @@ namespace KeyboardPeek
                 if (Modifiers == Modifiers.None || IsModifier(Key)) return "请输入至少一个修饰键和一个主键。";
                 if ((Modifiers & ~(Modifiers.Alt | Modifiers.Ctrl | Modifiers.Shift | Modifiers.Win)) != 0 || !IsMainKey(Key))
                     return "请选择字母、数字、空格、功能键或其他标准键盘按键。";
+                if (Modifiers == Modifiers.Alt)
+                    return "单独使用 Alt 容易激活窗口菜单，请同时使用 Ctrl 或 Shift。";
                 if ((Modifiers & Modifiers.Win) != 0 || Key == Keys.F12 || IsReserved)
                     return "Windows 或文件窗口使用了这个组合，请换一组键。";
                 return null;
@@ -67,16 +69,15 @@ namespace KeyboardPeek
                 const Modifiers ctrlShift = Modifiers.Ctrl | Modifiers.Shift;
                 if (Key == Keys.Tab || Key == Keys.Escape) return true;
                 if ((Modifiers & ctrlAlt) == ctrlAlt && Key == Keys.Delete) return true;
-                if (Modifiers == Modifiers.Alt)
-                    return Key == Keys.F4 || Key == Keys.Space || Key == Keys.Enter || Key == Keys.D ||
-                        Key == Keys.Left || Key == Keys.Right || Key == Keys.Up;
+                bool selectionNavigation = Key == Keys.Prior || Key == Keys.Next ||
+                    Key == Keys.End || Key == Keys.Home || Key >= Keys.Left && Key <= Keys.Down;
                 if (Modifiers == Modifiers.Shift)
                     return Key == Keys.F10 || Key == Keys.Delete || Key == Keys.Insert || Key == Keys.Enter ||
-                        Key == Keys.Space || Key == Keys.End || Key == Keys.Home || Key >= Keys.Left && Key <= Keys.Down ||
+                        Key == Keys.Space || Key == Keys.Back || selectionNavigation ||
                         Key >= Keys.A && Key <= Keys.Z || Key >= Keys.D0 && Key <= Keys.D9 ||
                         Key >= Keys.Oem1 && Key <= Keys.OemBackslash;
                 if (Modifiers == ctrlShift)
-                    return Key == Keys.N || Key == Keys.E || Key == Keys.End || Key == Keys.Home;
+                    return Key == Keys.N || Key == Keys.E || selectionNavigation;
                 if (Modifiers != Modifiers.Ctrl) return false;
                 return Key == Keys.A || Key == Keys.C || Key == Keys.D || Key == Keys.E || Key == Keys.F ||
                     Key == Keys.L || Key == Keys.N || Key == Keys.R || Key == Keys.T || Key == Keys.V ||

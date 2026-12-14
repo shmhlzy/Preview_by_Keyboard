@@ -12,7 +12,8 @@ namespace TrackpadForceClick
     internal static class CommonPickerSelection
     {
         private const uint NormalDisplayName = 0, FileSystemPath = 0x80058000;
-        private const int EnumerationBudgetMs = 850;
+        internal const int EnumerationBudgetMs = 850;
+        private static readonly System.Threading.SemaphoreSlim NetworkLookups = new System.Threading.SemaphoreSlim(2);
         private const uint CaptionCacheMs = 1500;
         private static readonly Guid EnumItemsHandler = new Guid("94f60519-2850-4924-aa5a-d15e84868039");
         private static readonly char[] AddressSeparators = { ':', '\uFF1A' };
@@ -37,6 +38,7 @@ namespace TrackpadForceClick
         private static readonly Condition ModifiedColumn =
             new PropertyCondition(AutomationElement.AutomationIdProperty, "System.DateModified");
         [ThreadStatic] private static PickerControls currentPicker;
+        internal static void ResetCache() { currentPicker = null; }
 
         private sealed class PickerControls
         {
@@ -45,6 +47,7 @@ namespace TrackpadForceClick
             internal readonly AutomationElement Address, Search, ShellView;
             internal AutomationElement Navigation;
             internal int[] CaptionRuntimeId;
+            internal PickerCaptionSource CaptionSource;
             internal string LastCaption, CaptionLocation;
             internal int CaptionTick;
 
@@ -60,14 +63,14 @@ namespace TrackpadForceClick
         }
 
         // Call from the picker STA while the user is applying pressure.
-        internal static string WarmDirectory(PreviewTarget target)
+        internal static string WarmLocation(PreviewTarget target)
         {
             try
             {
                 SelectionIssue ignored;
                 bool fresh;
                 PickerControls controls = GetControls(target, out fresh, allowWideSearch: false);
-                return ReadDirectory(controls, fresh, out ignored);
+                return ReadLocation(controls, fresh, out ignored);
             }
             catch (ElementNotAvailableException) { currentPicker = null; }
             catch (InvalidOperationException) { currentPicker = null; }
@@ -85,28 +88,36 @@ namespace TrackpadForceClick
                 string rowName = hit.Cached.Name;
                 bool fresh;
                 PickerControls controls = GetControls(target, out fresh);
-                string directory = ReadDirectory(controls, fresh, out issue);
-                if (directory == null) return null;
-                if (target.PickerPreparedDirectory != null &&
-                    !String.Equals(target.PickerPreparedDirectory, directory, StringComparison.Ordinal))
+                string location = ReadLocation(controls, fresh, out issue);
+                if (location == null) return null;
+                if (target.PickerPreparedLocation != null &&
+                    !String.Equals(target.PickerPreparedLocation, location, StringComparison.Ordinal))
                 { issue = SelectionIssue.ItemChanged; return null; }
                 if (!IsSameRow(target, controls, hit, rowName, true)) { issue = SelectionIssue.ItemChanged; return null; }
 
-                if (String.IsNullOrEmpty(rowName) && nameColumn == null)
+                bool search = PickerSearchSelection.IsSearchLocation(location);
+                if (nameColumn == null && (search || String.IsNullOrEmpty(rowName)))
                     nameColumn = ShellSelection.NameColumn(hit);
-                ShellPreviewItem item = FindUniqueItem(directory, rowName, nameColumn, out issue);
-                if (nameColumn == null && (issue == SelectionIssue.Missing ||
+                string resultDirectory = search ? PickerSearchSelection.ResultDirectory(hit) : null;
+                string resultPath = search ? PickerSearchSelection.ResultPath(hit, resultDirectory) : null;
+                var metadata = search && resultDirectory == null && resultPath == null ? PickerRowMetadata.Read(hit) : null;
+                ShellPreviewItem item = search ? PickerSearchSelection.FindItem(location, resultDirectory, rowName, nameColumn, out issue, resultPath, metadata) :
+                    FindUniqueItem(location, rowName, nameColumn, out issue);
+                if (!search && nameColumn == null && (issue == SelectionIssue.Missing ||
                     (item != null && !String.Equals(rowName, item.DisplayName, StringComparison.OrdinalIgnoreCase))))
                 {
                     nameColumn = ShellSelection.NameColumn(hit);
                     if (!String.IsNullOrEmpty(nameColumn) && !String.Equals(rowName, nameColumn, StringComparison.Ordinal))
-                        item = FindUniqueItem(directory, rowName, nameColumn, out issue);
+                        item = FindUniqueItem(location, rowName, nameColumn, out issue);
                 }
                 if (item == null) return null;
-                // A folder navigation, sort, or scroll can occur while Shell resolves the path.
-                SelectionIssue directoryIssue;
-                if (!String.Equals(directory, ReadDirectory(controls, false, out directoryIssue), StringComparison.Ordinal) ||
+                // Navigation, a changed search, or a sort can occur while Shell resolves the path.
+                SelectionIssue locationIssue;
+                if (!String.Equals(location, ReadLocation(controls, false, out locationIssue), StringComparison.Ordinal) ||
                     !IsSameRow(target, controls, hit, rowName, false) ||
+                    (search && !String.Equals(resultDirectory, PickerSearchSelection.ResultDirectory(hit), StringComparison.OrdinalIgnoreCase)) ||
+                    (search && !String.Equals(resultPath, PickerSearchSelection.ResultPath(hit, resultDirectory), StringComparison.OrdinalIgnoreCase)) ||
+                    (metadata != null && !metadata.StillMatches(hit)) ||
                     (!String.IsNullOrEmpty(nameColumn) && !String.Equals(nameColumn, rowName, StringComparison.Ordinal) &&
                      !String.Equals(nameColumn, ShellSelection.NameColumn(hit), StringComparison.Ordinal)))
                 { issue = SelectionIssue.ItemChanged; return null; }
@@ -135,9 +146,9 @@ namespace TrackpadForceClick
                 request.Add(AutomationElement.ProcessIdProperty);
                 row = hit.GetUpdatedCache(request).Cached;
             }
-            if (!String.Equals(row.Name, name, StringComparison.Ordinal) || row.IsOffscreen ||
+            if (!String.Equals(row.Name, name, StringComparison.Ordinal) ||
                 (row.ControlType != ControlType.ListItem && row.ControlType != ControlType.DataItem) ||
-                !row.BoundingRectangle.Contains(target.Point.X, target.Point.Y) ||
+                (!target.KeyboardSelection && (row.IsOffscreen || !row.BoundingRectangle.Contains(target.Point.X, target.Point.Y))) ||
                 controls.ProcessId != (uint)row.ProcessId) return false;
 
             if (!checkParent) return true;
@@ -222,22 +233,10 @@ namespace TrackpadForceClick
             }
         }
 
-        private static string ReadDirectory(PickerControls controls, bool fresh, out SelectionIssue issue)
+        private static string ReadLocation(PickerControls controls, bool fresh, out SelectionIssue issue)
         {
             issue = SelectionIssue.ViewPending;
             if (controls == null) return null;
-            if (controls.Search != null)
-            {
-                AutomationElement searchElement = controls.Search;
-                if (!fresh)
-                {
-                    var searchProperties = new CacheRequest();
-                    searchProperties.Add(ValuePattern.ValueProperty);
-                    searchElement = searchElement.GetUpdatedCache(searchProperties);
-                }
-                string search = searchElement.GetCachedPropertyValue(ValuePattern.ValueProperty, true) as string;
-                if (!String.IsNullOrWhiteSpace(search)) { issue = SelectionIssue.NotFileSystem; return null; }
-            }
             var address = controls.Address.Cached;
             if (!fresh)
             {
@@ -251,24 +250,33 @@ namespace TrackpadForceClick
                 currentPicker = null;
                 return null;
             }
-            string path = ParseAddress(address.Name);
+            string identity = AddressIdentity(address.Name);
+            if (PickerSearchSelection.IsSearchLocation(identity))
+            {
+                issue = SelectionIssue.None;
+                return identity;
+            }
+            if (controls.Search != null)
+            {
+                object search = fresh ? controls.Search.GetCachedPropertyValue(ValuePattern.ValueProperty, true) :
+                    controls.Search.GetCurrentPropertyValue(ValuePattern.ValueProperty, true);
+                // Wait for the search address before interpreting a row as a folder child.
+                if (!String.IsNullOrWhiteSpace(search as string)) return null;
+            }
+            string path = CanonicalPath(identity);
             if (path == null)
             {
-                string identity = AddressIdentity(address.Name);
                 if (String.IsNullOrWhiteSpace(identity)) return null;
                 path = PickerShellLocation.ResolveParsingName(identity);
-                if (path == null) path = ResolveSelectedNavigationCaption(controls, identity);
+                if (path == null) path = ResolveFolderCaption(controls, identity);
                 if (path == null) { issue = SelectionIssue.PickerLocationUnresolved; return null; }
             }
             issue = SelectionIssue.None;
             return path;
         }
 
-        private static string ResolveSelectedNavigationCaption(PickerControls controls, string caption)
+        private static AutomationElement NavigationSelection(PickerControls controls)
         {
-            // Only fall back to a localized caption when the same live dialog's
-            // selected navigation entry corroborates it. The Shell backend also
-            // requires a unique canonical location for that name.
             if (controls.Navigation == null)
             {
                 IntPtr treeHandle = Native.SingleVisibleChild(controls.Dialog, "SysTreeView32", null);
@@ -279,18 +287,31 @@ namespace TrackpadForceClick
                     if (dialog != null) controls.Navigation = dialog.FindFirst(TreeScope.Descendants, PickerNavigationTree);
                 }
             }
-            if (controls.Navigation == null) return null;
-            var selected = SelectedNavigationItem(controls.Navigation);
-            if (selected == null || !MatchesNavigationCaption(selected, controls.ProcessId, caption)) return null;
-            int[] runtimeId = selected.GetRuntimeId();
-            // Verify the address and selected navigation node on every read.
-            // Reuse only the Shell lookup of this same node during the press.
-            if (controls.CaptionLocation != null && String.Equals(caption, controls.LastCaption, StringComparison.Ordinal) &&
+            return controls.Navigation == null ? null : SelectedNavigationItem(controls.Navigation);
+        }
+
+        private static string ResolveFolderCaption(PickerControls controls, string caption)
+        {
+            // Restoring a picker can leave the navigation tree on Home or an
+            // unrelated sync root. Only the current address band identifies the view.
+            PickerCaptionSource source = PickerCaptionSource.Navigation;
+            var evidence = NavigationSelection(controls);
+            if (evidence == null || !MatchesNavigationCaption(evidence, controls.ProcessId, caption))
+            {
+                evidence = RestoredFolderBreadcrumb(controls, caption, out source);
+                if (evidence == null) return null;
+            }
+            int[] runtimeId = evidence.GetRuntimeId();
+            // Recheck the live evidence before and after resolving the hit row.
+            // Cache only the Shell lookup, scoped to this dialog, view and source.
+            if (controls.CaptionLocation != null && controls.CaptionSource == source &&
+                String.Equals(caption, controls.LastCaption, StringComparison.Ordinal) &&
                 unchecked((uint)(Environment.TickCount - controls.CaptionTick)) < CaptionCacheMs &&
                 runtimeId != null && Automation.Compare(runtimeId, controls.CaptionRuntimeId)) return controls.CaptionLocation;
 
-            string location = PickerShellLocation.ResolveCaption(caption);
-            if (location == null && controls.Search != null && caption.IndexOf(" - ", StringComparison.Ordinal) > 0)
+            string location = PickerShellLocation.ResolveCaption(caption, source);
+            if (location == null && source != PickerCaptionSource.DesktopRoot &&
+                controls.Search != null && caption.IndexOf(" - ", StringComparison.Ordinal) > 0)
             {
                 var observations = ReadCloudRows(controls.ShellView);
                 if (observations != null && observations.Count >= 2)
@@ -300,10 +321,52 @@ namespace TrackpadForceClick
             {
                 controls.LastCaption = caption;
                 controls.CaptionLocation = location;
+                controls.CaptionSource = source;
                 controls.CaptionRuntimeId = runtimeId;
                 controls.CaptionTick = Environment.TickCount;
             }
             return location;
+        }
+
+        private static AutomationElement RestoredFolderBreadcrumb(PickerControls controls, string caption,
+            out PickerCaptionSource source)
+        {
+            source = PickerCaptionSource.FolderBreadcrumb;
+            if (controls.Search == null || !SearchScopeMatches(controls.Search.Current.HelpText, caption)) return null;
+
+            var request = new CacheRequest();
+            request.Add(AutomationElement.NameProperty);
+            request.Add(AutomationElement.AutomationIdProperty);
+            request.Add(AutomationElement.IsOffscreenProperty);
+            request.Add(AutomationElement.ProcessIdProperty);
+            AutomationElementCollection crumbs;
+            using (request.Activate()) crumbs = controls.Address.FindAll(TreeScope.Children, Condition.TrueCondition);
+
+            // The first toolbar button is the location menu. The Shell Desktop
+            // itself has only that menu. A physical known folder has one more
+            // button. A nested or collapsed path must not match by its leaf alone.
+            if (crumbs.Count != 1 && crumbs.Count != 2) return null;
+            var root = crumbs[0].Cached;
+            if (root.AutomationId != "Item 1280" || root.IsOffscreen || (uint)root.ProcessId != controls.ProcessId) return null;
+            if (crumbs.Count == 1)
+            {
+                source = PickerCaptionSource.DesktopRoot;
+                return crumbs[0];
+            }
+            var leaf = crumbs[1].Cached;
+            if (leaf.AutomationId != "Item 1281" || leaf.IsOffscreen || (uint)leaf.ProcessId != controls.ProcessId ||
+                !MatchesNavigationCaption(caption, leaf.Name)) return null;
+            return crumbs[1];
+        }
+
+        internal static bool SearchScopeMatches(string hint, string caption)
+        {
+            if (string.IsNullOrWhiteSpace(hint) || string.IsNullOrWhiteSpace(caption)) return false;
+            int start = hint.LastIndexOf(caption, StringComparison.OrdinalIgnoreCase);
+            if (start < 0) return false;
+            int end = start + caption.Length;
+            return (start == 0 || !char.IsLetterOrDigit(hint[start - 1])) &&
+                (end == hint.Length || !char.IsLetterOrDigit(hint[end]));
         }
 
         private static AutomationElement SelectedNavigationItem(AutomationElement tree)
@@ -388,7 +451,7 @@ namespace TrackpadForceClick
             if (String.IsNullOrEmpty(accessibleName)) return null;
             string path = accessibleName.TrimStart(AddressSpacing);
             if (!HasAbsoluteRoot(path) && !path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) &&
-                !path.StartsWith("::{", StringComparison.Ordinal))
+                !path.StartsWith("::{", StringComparison.Ordinal) && !PickerSearchSelection.IsSearchLocation(path))
             {
                 // The system address toolbar prefixes the path with a localized label.
                 int colon = path.IndexOfAny(AddressSeparators);
@@ -426,7 +489,73 @@ namespace TrackpadForceClick
             catch (PathTooLongException) { return null; }
         }
 
-        internal static ShellPreviewItem FindUniqueItem(string directory, string rowName, string nameColumn, out SelectionIssue issue)
+        internal static ShellPreviewItem FindUniqueItem(string directory, string rowName, string nameColumn,
+            out SelectionIssue issue, Stopwatch searchElapsed = null, List<string> children = null, int childLimit = 0,
+            PickerRowMetadata metadata = null)
+        {
+            if (!PreviewNetwork.IsReading && PreviewNetwork.IsRemote(directory))
+                return ReadNetworkItem(delegate {
+                    SelectionIssue result;
+                    var item = FindInDirectory(directory, rowName, nameColumn, out result, searchElapsed, children, childLimit, metadata);
+                    return Tuple.Create(item, result);
+                }, out issue);
+            return FindInDirectory(directory, rowName, nameColumn, out issue, searchElapsed, children, childLimit, metadata);
+        }
+
+        internal static ShellPreviewItem ReadNetworkItem(Func<Tuple<ShellPreviewItem, SelectionIssue>> read, out SelectionIssue issue)
+        {
+            try
+            {
+                var result = PreviewNetwork.ReadAsync(NetworkLookups, token => read(), System.Threading.CancellationToken.None,
+                    PreviewNetwork.LookupWaitMs, sta: true).GetAwaiter().GetResult();
+                issue = result.Item2;
+                return result.Item1;
+            }
+            catch (Exception ex)
+            {
+                issue = NetworkSelectionIssue(PreviewNetwork.Issue(ex));
+                return null;
+            }
+        }
+
+        internal static SelectionIssue NetworkSelectionIssue(LocalPreviewIssue issue)
+        {
+            switch (issue)
+            {
+                case LocalPreviewIssue.NetworkUnavailable: return SelectionIssue.NetworkUnavailable;
+                case LocalPreviewIssue.NetworkTimeout: return SelectionIssue.NetworkTimeout;
+                case LocalPreviewIssue.NetworkBusy: return SelectionIssue.NetworkBusy;
+                default: return SelectionIssue.NetworkUnreadable;
+            }
+        }
+
+        internal static ShellPreviewItem FindExactItem(string path, string rowName, string nameColumn, out SelectionIssue issue)
+        {
+            issue = SelectionIssue.PickerSearchUnresolved;
+            path = CanonicalPath(path);
+            if (path == null) return null;
+            IShellItem child = null;
+            try
+            {
+                Guid itemId = typeof(IShellItem).GUID;
+                if (SHCreateItemFromParsingName(path, IntPtr.Zero, ref itemId, out child) < 0 || child == null)
+                {
+                    if (PreviewNetwork.IsReading)
+                        issue = NetworkSelectionIssue(PreviewFileAvailability.Read(path, remote: true).Issue);
+                    return null;
+                }
+                string display = ReadName(child, NormalDisplayName);
+                string physical = CanonicalPath(ReadName(child, FileSystemPath));
+                if (physical == null || !PathsMatch(path, physical) ||
+                    (!MatchesEitherName(display, rowName, nameColumn) && !MatchesEitherName(Path.GetFileName(physical), rowName, nameColumn)))
+                    return null;
+                return Materialize(display, physical, out issue);
+            }
+            finally { Release(child); }
+        }
+
+        private static ShellPreviewItem FindInDirectory(string directory, string rowName, string nameColumn,
+            out SelectionIssue issue, Stopwatch searchElapsed, List<string> children, int childLimit, PickerRowMetadata metadata)
         {
             if (String.Equals(directory, PickerShellLocation.DesktopNamespace, StringComparison.Ordinal))
                 return PickerShellLocation.FindNamespaceItem(directory, rowName, nameColumn, out issue);
@@ -434,26 +563,67 @@ namespace TrackpadForceClick
             directory = CanonicalPath(directory);
             if (directory == null || (String.IsNullOrEmpty(rowName) && String.IsNullOrEmpty(nameColumn))) return null;
             ShellPreviewItem item;
-            return TryFindInFileSystem(directory, rowName, nameColumn, out item, out issue) ? item :
-                FindInCustomizedFolder(directory, rowName, nameColumn, out issue);
+            if (TryFindInFileSystem(directory, rowName, nameColumn, out item, out issue, searchElapsed, children, childLimit, metadata))
+                return item;
+
+            item = FindInCustomizedFolder(directory, rowName, nameColumn, out issue, searchElapsed, metadata);
+            if (children == null || (item == null && issue != SelectionIssue.Missing)) return item;
+
+            // Shell's customized view can hide physical subdirectories. Use the
+            // filesystem list when the fast pass did not finish its enumeration.
+            children.Clear();
+            var elapsed = searchElapsed ?? Stopwatch.StartNew();
+            foreach (string child in Directory.EnumerateDirectories(directory))
+            {
+                if (children.Count >= childLimit || elapsed.ElapsedMilliseconds >= EnumerationBudgetMs)
+                {
+                    issue = SelectionIssue.PickerSearchBudgetExceeded;
+                    return null;
+                }
+                children.Add(child);
+            }
+            return item;
         }
 
         private static bool TryFindInFileSystem(string directory, string rowName, string nameColumn,
-            out ShellPreviewItem item, out SelectionIssue issue)
+            out ShellPreviewItem item, out SelectionIssue issue, Stopwatch searchElapsed, List<string> children, int childLimit,
+            PickerRowMetadata metadata)
         {
             item = null;
             issue = SelectionIssue.ViewPending;
             string foundPath = null, foundName = null;
-            var elapsed = Stopwatch.StartNew();
+            var elapsed = searchElapsed ?? Stopwatch.StartNew();
             try
             {
+                string settings = Path.Combine(directory, "desktop.ini");
+                bool hasSettings;
+                int settingsError;
+                if (!PreviewFileAvailability.CanInspectFolderSettings(settings, out hasSettings, out settingsError))
+                {
+                    issue = PreviewNetwork.IsReading && settingsError != 0
+                        ? NetworkSelectionIssue(PreviewNetwork.Issue(settingsError))
+                        : SelectionIssue.PickerLocationUnresolved;
+                    return true;
+                }
+                if (hasSettings && HasCustomizedItemNames(settings)) return false;
                 // DirectoryInfo uses the attributes returned by the file enumeration.
                 // Ask Shell to resolve names only for entries that could match the UIA caption.
                 foreach (FileSystemInfo entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
                 {
-                    if (elapsed.ElapsedMilliseconds >= EnumerationBudgetMs) return true;
-                    if (String.Equals(entry.Name, "desktop.ini", StringComparison.OrdinalIgnoreCase) &&
-                        HasCustomizedItemNames(entry.FullName)) return false;
+                    if (elapsed.ElapsedMilliseconds >= EnumerationBudgetMs)
+                    {
+                        if (PreviewNetwork.IsReading) issue = SelectionIssue.NetworkTimeout;
+                        return true;
+                    }
+                    if (children != null && entry is DirectoryInfo)
+                    {
+                        if (children.Count >= childLimit)
+                        {
+                            issue = SelectionIssue.PickerSearchBudgetExceeded;
+                            return true;
+                        }
+                        children.Add(entry.FullName);
+                    }
                     bool literalMatch = MatchesEitherName(entry.Name, rowName, nameColumn);
                     if (!literalMatch && !MatchesEitherName(Path.GetFileNameWithoutExtension(entry.Name), rowName, nameColumn) &&
                         !CanHaveLocalizedDisplayName(entry)) continue;
@@ -469,6 +639,9 @@ namespace TrackpadForceClick
                         string path = CanonicalPath(ReadName(child, FileSystemPath));
                         if (path == null || !PathsMatch(directory, Path.GetDirectoryName(path)) ||
                             !String.Equals(entry.Name, Path.GetFileName(path), StringComparison.Ordinal)) return false;
+                        bool? agrees = metadata == null ? true : metadata.Matches(path);
+                        if (!agrees.HasValue) { issue = SelectionIssue.AmbiguousPickerItem; return true; }
+                        if (!agrees.Value) continue;
                         if (foundPath != null && !String.Equals(foundPath, path, StringComparison.Ordinal))
                         { issue = SelectionIssue.AmbiguousPickerItem; return true; }
                         foundName = display;
@@ -479,8 +652,10 @@ namespace TrackpadForceClick
                 item = Materialize(foundName, foundPath, out issue);
                 return true;
             }
-            catch (UnauthorizedAccessException) { issue = SelectionIssue.NotFileSystem; return true; }
-            catch (IOException) { return true; }
+            catch (UnauthorizedAccessException)
+            { issue = PreviewNetwork.IsReading ? SelectionIssue.NetworkUnreadable : SelectionIssue.NotFileSystem; return true; }
+            catch (IOException ex)
+            { if (PreviewNetwork.IsReading) issue = NetworkSelectionIssue(PreviewNetwork.Issue(ex)); return true; }
         }
 
         private static bool HasCustomizedItemNames(string settingsPath)
@@ -505,14 +680,14 @@ namespace TrackpadForceClick
         }
 
         private static ShellPreviewItem FindInCustomizedFolder(string directory, string rowName, string nameColumn,
-            out SelectionIssue issue)
+            out SelectionIssue issue, Stopwatch searchElapsed, PickerRowMetadata metadata)
         {
             issue = SelectionIssue.ViewPending;
             // Revert to the Shell namespace when any child can have an arbitrary custom name.
             IShellItem folder = null;
             IEnumShellItems children = null;
             string foundPath = null, foundName = null;
-            var elapsed = Stopwatch.StartNew();
+            var elapsed = searchElapsed ?? Stopwatch.StartNew();
             try
             {
                 if (!Directory.Exists(directory)) return null;
@@ -541,6 +716,9 @@ namespace TrackpadForceClick
 
                         path = CanonicalPath(path);
                         if (path == null || !PathsMatch(directory, Path.GetDirectoryName(path))) return null;
+                        bool? agrees = metadata == null ? true : metadata.Matches(path);
+                        if (!agrees.HasValue) { issue = SelectionIssue.AmbiguousPickerItem; return null; }
+                        if (!agrees.Value) continue;
                         if (foundPath != null && !String.Equals(foundPath, path, StringComparison.Ordinal))
                         { issue = SelectionIssue.AmbiguousPickerItem; return null; }
                         foundName = display;
@@ -563,7 +741,12 @@ namespace TrackpadForceClick
             issue = SelectionIssue.Missing;
             if (path == null) return null;
             var item = ShellPreviewItem.FromNames(name, path, path);
-            if (item == null || item.NativeOnly) return null;
+            if (item == null || item.NativeOnly)
+            {
+                if (PreviewNetwork.IsReading)
+                    issue = NetworkSelectionIssue(PreviewFileAvailability.Read(path, remote: true).Issue);
+                return null;
+            }
             issue = SelectionIssue.None;
             return item;
         }
@@ -576,7 +759,10 @@ namespace TrackpadForceClick
 
         private static bool PathsMatch(string expected, string actual)
         {
-            return String.Equals(expected, CanonicalPath(actual), StringComparison.OrdinalIgnoreCase);
+            string path = CanonicalPath(actual);
+            return String.Equals(expected, path, StringComparison.OrdinalIgnoreCase) ||
+                (PreviewNetwork.IsReading && path != null && String.Equals(PreviewNetwork.UniversalPath(expected),
+                    PreviewNetwork.UniversalPath(path), StringComparison.OrdinalIgnoreCase));
         }
 
         private static string ReadName(IShellItem item, uint kind)

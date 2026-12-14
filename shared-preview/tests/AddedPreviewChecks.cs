@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Storage = TrackpadForceClick.CompoundPreviewStorage;
@@ -24,7 +25,10 @@ namespace TrackpadForceClick
                 CheckLegacyWord(root);
                 CheckLegacyExcel(root);
                 CheckLegacySlides(root);
-                return 20;
+                CheckLegacyVisioTemplate(root);
+                CheckFormattingBudgets(root);
+                CheckRenderCancellation();
+                return 37;
             }
             finally { Directory.Delete(root, true); }
         }
@@ -111,6 +115,13 @@ namespace TrackpadForceClick
             LocalPreviewContent content = Read(path);
             Require(content.Kind == LocalPreviewKind.Office && content.Text == marker && content.PageImage.IsFrozen,
                 "real CFB stream path and UTF-16 Word piece table bound the main story");
+            string template = Path.ChangeExtension(path, ".dot");
+            File.Copy(path, template);
+            Require(Read(template).Text == marker, "Word template reads the document stream");
+            Put(word, 10, (ushort)0x0100);
+            string locked = Path.Combine(root, "protected.doc");
+            WriteStorage(locked, new[] { "WordDocument", "0Table" }, new[] { word, clx });
+            Require(Read(locked).Issue == LocalPreviewIssue.PasswordRequired, "binary Word keeps the separate password result");
         }
 
         private static void CheckLegacyExcel(string root)
@@ -120,19 +131,23 @@ namespace TrackpadForceClick
             byte[] eof = Biff(0x000a, null);
             byte[] sst = Biff(0x00fc, w => { w.Write(1); w.Write(1); w.Write((short)2); w.Write((byte)1); w.Write((ushort)'甲'); });
             byte[] next = Biff(0x003c, w => { w.Write((byte)1); w.Write((ushort)'乙'); });
+            byte[] padding = Biff(0x003c, null);
             byte[] xf = Biff(0x00e0, w => { w.Write((short)0); w.Write((short)10); w.Write(new byte[10]); w.Write(1 << 26); w.Write((short)8); });
             byte[] palette = Biff(0x0092, w => { w.Write((short)1); w.Write(new byte[] { 31, 151, 106, 0 }); });
             byte[] hidden = BoundSheet(0, 1);
-            int sheetAt = bofBook.Length + sst.Length + next.Length + BoundSheet(0, 0).Length +
+            int sheetAt = bofBook.Length + sst.Length + padding.Length + next.Length + BoundSheet(0, 0).Length +
                 hidden.Length + xf.Length + palette.Length + eof.Length;
             byte[] row = Biff(0x00fd, w => { w.Write((short)0); w.Write((short)0); w.Write((short)0); w.Write(0); });
             byte[] formula = Biff(0x0006, w => { w.Write((short)1); w.Write((short)0); w.Write((short)0); w.Write(.375); });
-            byte[] data = Join(bofBook, xf, palette, hidden, BoundSheet(sheetAt, 0), sst, next, eof, bofSheet, row, formula, eof);
+            byte[] data = Join(bofBook, xf, palette, hidden, BoundSheet(sheetAt, 0), sst, padding, next, eof, bofSheet, row, formula, eof);
             string path = Path.Combine(root, "sample.xls");
             WriteStorage(path, new[] { "Workbook" }, new[] { data });
             LocalPreviewContent result = Read(path);
             Require(result.Excel != null && result.Excel.Drawing.IsFrozen && result.Table[0][0] == "甲乙",
                 "BIFF8 ignores hidden sheets and follows a Unicode SST continuation");
+            string template = Path.ChangeExtension(path, ".xlt");
+            File.Copy(path, template);
+            Require(Read(template).Table[0][0] == "甲乙", "Excel template renders the first visible worksheet");
             Require(result.Table[1][0].Contains("37.50%") || result.Table[1][0].Contains("37,50%"),
                 "BIFF8 previews a cached formula result using its saved percentage format");
             var draw = new DrawingVisual();
@@ -159,23 +174,127 @@ namespace TrackpadForceClick
                 Ppt(3999, 0, BitConverter.GetBytes(0)), Ppt(4000, 0, Encoding.Unicode.GetBytes("Later slide"))));
             byte[] doc = Ppt(1000, 15, Join(Ppt(1001, 1, Join(BitConverter.GetBytes(5760), BitConverter.GetBytes(4320))), list));
             byte[] later = Ppt(1006, 15, new byte[0]);
-            byte[] first = Ppt(1006, 15, Ppt(2032, 0, new byte[32]));
+            byte[] shape = Ppt(0xf004, 15, Join(
+                Ppt(0xf00a, 0x12, new byte[8]),
+                Ppt(0xf00b, 0x13, WithWriter(w => { w.Write((ushort)385); w.Write(31 | 151 << 8 | 106 << 16); })),
+                Ppt(0xf010, 0, WithWriter(w => { w.Write(120); w.Write(1200); w.Write(2400); w.Write(720); })),
+                Ppt(0xf00d, 15, Ppt(3998, 0, BitConverter.GetBytes(0)))));
+            byte[] first = Ppt(1006, 15, Join(Ppt(2032, 0, new byte[32]), Ppt(1036, 15, Ppt(0xf002, 15, Join(shape, shape)))));
             int persistAt = doc.Length + later.Length + first.Length;
             byte[] directory = Ppt(6002, 0, WithWriter(w => { w.Write(1 | 3 << 20); w.Write(0); w.Write(doc.Length); w.Write(doc.Length + later.Length); }));
             int editAt = persistAt + directory.Length;
             byte[] edit = Ppt(4085, 0, WithWriter(w => { w.Write(0L); w.Write(0); w.Write(persistAt); w.Write(1); w.Write(4); w.Write(0); }));
             byte[] caller = Ppt(4086, 0, WithWriter(w => { w.Write(20); w.Write(0xe391c05fU); w.Write(editAt); }));
-            foreach (string ext in new[] { ".ppt", ".pps" })
+            byte[] document = Join(doc, later, first, directory, edit);
+            foreach (string ext in new[] { ".ppt", ".pps", ".pot" })
             {
                 string path = Path.Combine(root, "sample" + ext);
-                WriteStorage(path, new[] { "Current User", "PowerPoint Document" }, new[] { caller, Join(doc, later, first, directory, edit) });
+                WriteStorage(path, new[] { "Current User", "PowerPoint Document" }, new[] { caller, document });
                 LocalPreviewContent result = Read(path);
                 Require(result.PowerPoint == PowerPointPreviewState.Partial && result.PageImage.IsFrozen,
                     "binary presentation and show produce a static slide image");
-                Require(result.Text.Trim() == "First slide", "binary slide order follows the saved slide list instead of physical stream order");
+                Require(result.Text.Trim() == "First slide", "binary slide order uses the saved list and each outline is read only once");
+                var pixels = new byte[4];
+                var slide = new FormatConvertedBitmap(result.PageImage, PixelFormats.Bgra32, null, 0);
+                slide.CopyPixels(new System.Windows.Int32Rect(slide.PixelWidth / 3, slide.PixelHeight / 10, 1, 1), pixels, 4, 0);
+                Require(pixels[0] == 106 && pixels[1] == 151 && pixels[2] == 31,
+                    "wide slide anchors read the top and left coordinates in the documented order");
             }
-            Require(LocalPreviewContent.Classify("sample.vsd", null) == LocalPreviewKind.Details,
-                "legacy Visio remains on the existing file details route");
+            byte[] encrypted = Ppt(4086, 0, WithWriter(w => { w.Write(20); w.Write(0xf3d1c4dfU); w.Write(editAt); }));
+            string locked = Path.Combine(root, "protected.ppt");
+            WriteStorage(locked, new[] { "Current User", "PowerPoint Document" }, new[] { encrypted, document });
+            Require(Read(locked).Issue == LocalPreviewIssue.PasswordRequired, "binary PowerPoint keeps the separate password result");
+            Require(LocalPreviewContent.Classify("sample.vsd", null) == LocalPreviewKind.Visio,
+                "legacy Visio supports stored thumbnails");
+        }
+
+        private static void CheckLegacyVisioTemplate(string root)
+        {
+            string template = Path.Combine(root, "saved.vst");
+            byte[] summary = WithWriter(w => {
+                w.Write((ushort)0xfffe); w.Write(new byte[22]); w.Write(1);
+                w.Write(new Guid("F29F85E0-4FF9-1068-AB91-08002B27B3D9").ToByteArray());
+                w.Write(48);
+                w.Write(76); w.Write(1); w.Write(17); w.Write(16);
+                w.Write(0x47); w.Write(52); w.Write(-1); w.Write(8);
+                w.Write(40); w.Write(1); w.Write(1); w.Write((ushort)1); w.Write((ushort)24);
+                w.Write(new byte[24]); w.Write(SolidPixels(1, 1));
+            });
+            WriteStorage(template, new[] { "\u0005SummaryInformation" }, new[] { summary });
+            var preview = Read(template);
+            Require(preview.Kind == LocalPreviewKind.Visio && HasColor(preview.PageImage, 31, 151, 106),
+                "legacy Visio template reads the saved compound DIB preview");
+            foreach (string ext in new[] { ".vsd", ".vss" })
+            {
+                string copy = Path.ChangeExtension(template, ext);
+                File.Copy(template, copy);
+                Require(HasColor(Read(copy).PageImage, 31, 151, 106), "legacy Visio thumbnail " + ext);
+            }
+        }
+
+        private static void CheckFormattingBudgets(string root)
+        {
+            Require(OfficePreviewXml.NamedColor(" RoyalBlue ") == Colors.RoyalBlue &&
+                OfficePreviewXml.NamedColor("ContextColor") == null && OfficePreviewXml.NamedColor("not a color") == null,
+                "preview colors accept only local named values");
+
+            var rtf = new StringBuilder(@"{\rtf1\ansi{\b ");
+            for (int i = 0; i < 520; i++) rtf.Append(@"A line of text\par ");
+            rtf.Append("End of the document}}");
+            bool objectsOmitted, truncated;
+            byte[] bytes = LocalPreviewRichDocument.PassiveRtf(Encoding.ASCII.GetBytes(rtf.ToString()), Token, out objectsOmitted, out truncated);
+            string retained = Encoding.ASCII.GetString(bytes);
+            Require(truncated && !objectsOmitted && retained.EndsWith("}}", StringComparison.Ordinal) && !retained.Contains("End of the document"),
+                "RTF section budget closes the retained prefix without inventing damaged content");
+
+            string path = Path.Combine(root, "stylesheet-budget.html");
+            var html = new StringBuilder("<html><head><style>p { color: royalblue; }</style>");
+            for (int i = 1; i < 12; i++) html.Append("<style>/* empty stylesheet */</style>");
+            html.Append("<style>p {color: red; }</style></head><body><svg/><p>Still readable</p></body></html>");
+            var archive = WebArchive.ReadHtml(path, Encoding.UTF8.GetBytes(html.ToString()), Token);
+            var flow = WebArchiveLayout.Create(archive, Token);
+            var section = (System.Windows.Documents.Section)flow.Blocks.FirstBlock;
+            var paragraph = (System.Windows.Documents.Paragraph)section.Blocks.FirstBlock;
+            Require(((SolidColorBrush)paragraph.Foreground).Color == Colors.RoyalBlue,
+                "empty stylesheets count towards the budget and the selected local style still applies");
+            Require(new System.Windows.Documents.TextRange(flow.ContentStart, flow.ContentEnd).Text.Contains("Still readable"),
+                "a self-closing excluded element cannot drop the following text");
+        }
+
+        private static void CheckRenderCancellation()
+        {
+            using (var slot = new SemaphoreSlim(1, 1))
+            using (var entered = new ManualResetEventSlim())
+            using (var finish = new ManualResetEventSlim())
+            using (var stop = new CancellationTokenSource())
+            {
+                var waiting = Task.Run(() => {
+                    try
+                    {
+                        PreviewSta.Render(slot, "Preview renderer test", stop.Token, workerToken => {
+                            entered.Set();
+                            finish.Wait(3000);
+                            return 1;
+                        });
+                        return false;
+                    }
+                    catch (OperationCanceledException) { return true; }
+                });
+                bool canceled;
+                try
+                {
+                    Require(entered.Wait(2000), "the synthetic render acquired its slot");
+                    stop.Cancel();
+                    canceled = waiting.Wait(1800) && waiting.Result && slot.CurrentCount == 0;
+                }
+                finally
+                {
+                    finish.Set();
+                    Require(slot.Wait(3000), "the synthetic worker released its slot after exiting");
+                    slot.Release();
+                }
+                Require(canceled, "canceling the preview unblocks its caller without starting concurrent rendering in a busy slot");
+            }
         }
 
         private static LocalPreviewContent Read(string path)

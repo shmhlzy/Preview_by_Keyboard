@@ -13,7 +13,7 @@ using TrackpadForceClick;
 
 namespace KeyboardPeek
 {
-    internal static class Checks
+    internal static partial class Checks
     {
         private const string Body = "Keyboard preview smoke test 预览正文";
         private static int checks;
@@ -24,8 +24,14 @@ namespace KeyboardPeek
             try
             {
                 if (LocalPreviewPdf.RunWorkerIfRequested(args)) return Environment.ExitCode;
+                if (LocalPreviewDwg.RunWorkerIfRequested(args)) return Environment.ExitCode;
                 System.Windows.Forms.Application.EnableVisualStyles();
                 System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+                if (args.Length == 5 && args[0] == "--picker")
+                {
+                    ShowPickerSearchFixture(args[1], args[2], args[3], args[4]);
+                    return 0;
+                }
                 if (args.Length == 4 && args[0] == "--picker")
                 {
                     using (FileDialog dialog = args[3] == "open"
@@ -44,22 +50,37 @@ namespace KeyboardPeek
                 else if (args.Length == 2 && args[0] == "--startup") checks += StartupChecks.Run(args[1]);
                 else if (args.Length == 1 && args[0] == "--desktop") CheckDesktop();
                 else if (args.Length == 1 && args[0] == "--pdf-placement") CheckPdfPlacement();
+                else if (args.Length == 1 && args[0] == "--picker-search") CheckPickerSearch();
+                else if (args.Length == 1 && args[0] == "--picker-offscreen") CheckPickerOffscreen();
+                else if (args.Length == 4 && args[0] == "--keyboard-search-smoke")
+                    CheckKeyboardSearch(args[1], args[2], args[3]);
+                else if (args.Length == 2 && args[0] == "--cad-preview-smoke")
+                    LocalPreviewChecks.RunCadSmoke(Path.GetFullPath(args[1]));
+                else if (args.Length == 2 && args[0] == "--template-preview-smoke")
+                    LocalPreviewChecks.RunTemplateWindow(Path.GetFullPath(args[1]));
+                else if (args.Length == 1 && args[0] == "--network-preview-isolation")
+                    LocalPreviewChecks.RunNetworkIsolationSmoke();
                 else if (args.Length == 1 && args[0] == "--preview-formats")
                 {
                     LocalPreviewChecks.Smoke();
                     LocalPreviewChecks.FormattedOfficeWindowSmoke();
                 }
                 else if (args.Length == 2 && args[0] == "--pdf-worker") checks += PdfWorkerChecks.Run(args[1]);
+                else if (args.Length == 2 && args[0] == "--dwg-worker") checks += LocalPreviewChecks.RunPackagedDwgWorker(args[1]);
                 else if ((args.Length == 1 || args.Length == 2) && args[0] == "--layout")
                     checks += SettingsDpiChecks.Run(args.Length == 2 ? args[1] : null);
                 else if (args.Length == 0)
                 {
                     CheckShortcutAndSettings();
+                    CheckPreviewToolPolicy();
                     checks += CommonPickerSelectionChecks.Run() + PreviewLimitChecks.Run() + LocalPreviewChecks.Run() +
                         LocalPreviewChecks.RunLargeOffice() + LocalPreviewChecks.RunFormattedOffice() + AddedPreviewChecks.Run() +
-                        LocalPreviewChecks.RunIssues() + LocalPreviewChecks.RunVisio() + LocalPreviewChecks.RunPowerPoint();
+                        LocalPreviewChecks.RunIssues() + LocalPreviewChecks.RunVisio() + LocalPreviewChecks.RunPowerPoint() +
+                        LocalPreviewChecks.RunCloudMetadata() + ExplorerIdentityChecks.Run() +
+                        LocalPreviewChecks.RunTemplates() + LocalPreviewChecks.RunCad() + LocalPreviewChecks.RunCadViews() +
+                        LocalPreviewChecks.RunSearchLists() + LocalPreviewChecks.RunNetwork();
                 }
-                else throw new ArgumentException("Expected --interactive, --settings, --startup <app>, --desktop, --pdf-placement, --preview-formats, --pdf-worker <app>, --layout [image directory], or no arguments.");
+                else throw new ArgumentException("Expected --interactive, --settings, --startup <app>, --desktop, --pdf-placement, --picker-search, --picker-offscreen, --keyboard-search-smoke <Everything.exe> <everything|blocked> <columns|hidden|offscreen>, --cad-preview-smoke <samples>, --template-preview-smoke <file>, --network-preview-isolation, --preview-formats, --pdf-worker <app>, --dwg-worker <app>, --layout [image directory], or no arguments.");
                 Console.WriteLine("{0} checks passed.", checks);
                 return 0;
             }
@@ -74,6 +95,12 @@ namespace KeyboardPeek
             Check(new Hotkey(Modifiers.Alt, Keys.Tab).ValidationError != null, "reject Windows task switcher");
             Check(new Hotkey(Modifiers.Alt, Keys.Space).ValidationError != null, "reject Windows system menu");
             Check(new Hotkey(Modifiers.Win, Keys.Space).ValidationError != null, "reject Windows language switcher");
+            Check(new Hotkey(Modifiers.Alt, Keys.Q).ValidationError != null, "reject shortcuts that can activate the Alt menu");
+            Check(new Hotkey(Modifiers.Alt, Keys.P).ValidationError != null, "preserve Explorer's preview pane shortcut");
+            foreach (Keys key in new[] { Keys.Prior, Keys.Next, Keys.Back })
+                Check(new Hotkey(Modifiers.Shift, key).ValidationError != null, "preserve Shift file navigation");
+            foreach (Keys key in new[] { Keys.Left, Keys.Right, Keys.Up, Keys.Down, Keys.Prior, Keys.Next })
+                Check(new Hotkey(Modifiers.Ctrl | Modifiers.Shift, key).ValidationError != null, "preserve Ctrl+Shift file selection");
             Check(new Hotkey(Modifiers.Ctrl | Modifiers.Alt, Keys.Delete).ValidationError != null, "reject secure attention");
             Check(new Hotkey(Modifiers.Ctrl | Modifiers.Shift, Keys.F12).ValidationError != null, "reject reserved F12");
             Check(new Hotkey(Modifiers.Ctrl, Keys.C).ValidationError != null, "reject Explorer copy");
@@ -99,6 +126,10 @@ namespace KeyboardPeek
                 new Settings(custom, false, true).Save(path);
                 loaded = Settings.Load(path, out notice);
                 Check(!loaded.Keep && loaded.CloseOnFocusLoss && notice == null, "preserve the keep-mode preference while holding");
+                new Settings(new Hotkey(Modifiers.Alt, Keys.Q), true, true).Save(path);
+                loaded = Settings.Load(path, out notice);
+                Check(loaded.Shortcut.Equals(Hotkey.Default) && loaded.Keep && loaded.CloseOnFocusLoss && notice != null,
+                    "migrate old single-Alt shortcuts without losing preview preferences");
                 File.WriteAllText(path, "invalid");
                 loaded = Settings.Load(path, out notice);
                 Check(loaded.Shortcut.Equals(Hotkey.Default) && notice != null, "recover from malformed settings");
@@ -117,6 +148,7 @@ namespace KeyboardPeek
             File.WriteAllText(sample, Body);
             string secondSample = Path.Combine(folder, "second.txt");
             File.WriteAllText(secondSample, "second");
+            var testShortcut = new Hotkey(Modifiers.Ctrl | Modifiers.Alt | Modifiers.Shift, Keys.F11);
             IntPtr explorer = IntPtr.Zero;
             using (var login = new StartupFixture())
             using (var app = new TrayApp(config, login.Registration))
@@ -128,49 +160,59 @@ namespace KeyboardPeek
                     var custom = new Hotkey(Modifiers.Ctrl | Modifiers.Shift, Keys.F8);
                     guard.Show();
                     Focus(guard.Handle);
-                    Check(probe.Acquire(Hotkey.Default) == null, "default can be registered outside file windows");
-                    Check(app.ApplySettings(new Settings(Hotkey.Default, true, true)).Contains("占用"),
+                    Check(probe.Acquire(testShortcut) == null, "test shortcut can be registered outside file windows");
+                    Check(app.ApplySettings(new Settings(testShortcut, true, true)).Contains("占用"),
                         "report an actual duplicate and reject saving it");
                     Check(!File.Exists(config), "conflicting settings are not persisted");
                     probe.Release();
                     CheckSettingsInput(app, probe, config, custom, login.Registration);
+                    var hold = new Settings(testShortcut, false, false);
+                    Check(app.ApplySettings(hold) == null, "use a dedicated shortcut for the foreground tests");
 
                     using (Process.Start("explorer.exe", "/select," + Preview.QuoteItemPath(sample))) { }
                     Wait(() => (explorer = FindExplorer(folder)) != IntPtr.Zero, "test Explorer opened");
                     Focus(explorer);
                     Select(explorer, "keyboard-test", false);
-                    Wait(() => probe.Probe(Hotkey.Default) != null, "Explorer reserves hotkey",
+                    Wait(() => probe.Probe(testShortcut) != null, "Explorer reserves hotkey",
                         () => "active=" + Native.GetForegroundWindow() + "/target=" + explorer +
                             " live view=" + Native.SingleVisibleChild(explorer, "SHELLDLL_DefView", null) +
                             " capture=" + (KeyboardSelection.Capture(explorer) != null) +
                             " text focus=" + Native.HasTextInputFocus(explorer));
-                    ChordDown(Hotkey.Default, explorer);
-                    WaitForPreview(app);
+                    Check(app.ApplySettings(hold) == null, "the test instance can use the Explorer shortcut");
+                    ChordDown(testShortcut, explorer);
+                    var heldPreview = WaitForPreview(app, description: "holding the test shortcut renders the selected text");
                     Check(Native.GetForegroundWindow() == explorer, "hold preserves Explorer focus");
+                    Focus(heldPreview.WindowHandle);
+                    Pump(180);
+                    Check(app.CurrentPreview == heldPreview, "hold remains active when the preview itself receives focus");
                     KeyUp(Keys.ControlKey);
-                    Wait(() => app.CurrentPreview == null, "releasing Ctrl while Space and Alt are held closes the preview");
-                    ChordUp(Hotkey.Default);
+                    Wait(() => app.CurrentPreview == null, "releasing Ctrl while the remaining keys are held closes the preview");
+                    ChordUp(testShortcut);
 
-                    ChordDown(Hotkey.Default, explorer);
-                    ChordUp(Hotkey.Default);
+                    Focus(explorer);
+                    ChordDown(testShortcut, explorer);
+                    ChordUp(testShortcut);
                     Pump(400);
                     Check(app.CurrentPreview == null, "a quick release cannot leave a late preview");
 
-                    Check(app.ApplySettings(new Settings(Hotkey.Default, true, false)) == null, "enable keep mode");
-                    Tap(Hotkey.Default, explorer);
-                    var kept = WaitForPreview(app);
+                    var retain = new Settings(testShortcut, true, false);
+                    Check(app.ApplySettings(retain) == null, "enable keep mode");
+                    Tap(testShortcut, explorer);
+                    var kept = WaitForPreview(app, description: "tapping the test shortcut retains the selected text");
                     Focus(guard.Handle);
                     Pump(280);
                     Check(app.CurrentPreview == kept && Native.IsWindowVisible(kept.WindowHandle), "keep mode survives a focus change");
-                    Check(probe.Acquire(Hotkey.Default) == null, "unrelated foreground releases the hotkey");
+                    Check(probe.Acquire(testShortcut) == null, "unrelated foreground releases the hotkey");
                     probe.Release();
                     Focus(explorer);
-                    Tap(Hotkey.Default, explorer);
+                    Wait(() => probe.Probe(testShortcut) != null, "returning to Explorer registers the shortcut again");
+                    Check(app.ApplySettings(retain) == null, "the test instance can use the restored shortcut");
+                    Tap(testShortcut, explorer);
                     Wait(() => app.CurrentPreview == null, "same chord closes the retained preview");
 
                     Check(app.ApplySettings(new Settings(custom, true, true)) == null, "save new custom shortcut and close on blur");
                     Tap(custom, explorer);
-                    kept = WaitForPreview(app);
+                    kept = WaitForPreview(app, description: "the custom shortcut renders the selected text");
                     Focus(kept.WindowHandle);
                     Pump(240);
                     Check(app.CurrentPreview == kept, "moving focus into the preview does not dismiss it");
@@ -183,7 +225,7 @@ namespace KeyboardPeek
                 }
                 finally
                 {
-                    ChordUp(Hotkey.Default);
+                    ChordUp(testShortcut);
                     KeyUp(Keys.ShiftKey);
                     KeyUp(Keys.F8);
                     if (explorer != IntPtr.Zero && FindExplorer(folder) == explorer) Native.PostMessage(explorer, 0x10, IntPtr.Zero, IntPtr.Zero);
@@ -257,6 +299,9 @@ namespace KeyboardPeek
             Check(saved.Shortcut.Equals(Hotkey.Default) && !saved.Keep && !saved.CloseOnFocusLoss &&
                 !keep.Checked && !blur.Checked && !startup.Checked && login.Read() == StartupState.Disabled &&
                 input.Text == Hotkey.Default.ToString(), "reset restores all defaults");
+            form.WindowState = FormWindowState.Minimized;
+            app.ShowSettings();
+            Check(form.WindowState == FormWindowState.Normal, "the tray restores a minimized settings window");
             form.Hide();
         }
 
@@ -455,11 +500,99 @@ namespace KeyboardPeek
             return null;
         }
 
-        private static void CheckPicker(TrayApp app, Hotkey shortcut, string folder, string mode)
+        private static void CheckPickerSearch()
         {
-            string title = "KeyboardPeek fixture " + Guid.NewGuid().ToString("N");
+            const string searchName = "KeyboardPeekSearchResult";
+            string folder = Path.Combine(Path.GetTempPath(), "KeyboardPeek-picker-search-" + Guid.NewGuid().ToString("N"));
+            string nested = Path.Combine(folder, "Nested folder");
+            string sample = Path.Combine(nested, searchName + ".txt");
+            string config = Path.Combine(folder, "test.settings");
+            var shortcut = new Hotkey(Modifiers.Ctrl | Modifiers.Alt | Modifiers.Shift, Keys.F11);
+            IntPtr original = Native.GetForegroundWindow();
+            Directory.CreateDirectory(nested);
+            try
+            {
+                File.WriteAllText(sample, Body);
+                new Settings(shortcut, true, false).Save(config);
+                using (var app = new TrayApp(config))
+                {
+                    CheckPicker(app, shortcut, folder, "open", searchName);
+                    CheckPicker(app, shortcut, folder, "save", searchName);
+                }
+            }
+            finally
+            {
+                if (original != IntPtr.Zero) Native.SetForegroundWindow(original);
+                File.Delete(sample);
+                File.Delete(config);
+                Directory.Delete(nested);
+                Directory.Delete(folder);
+            }
+        }
+
+        private static System.Windows.Forms.Timer PickerSearchSubmitTimer(string request)
+        {
+            var timer = new System.Windows.Forms.Timer { Interval = 60 };
+            int fixtureProcessId = Process.GetCurrentProcess().Id;
+            timer.Tick += delegate
+            {
+                long handle;
+                try { if (!Int64.TryParse(File.ReadAllText(request), out handle)) return; }
+                catch (IOException) { return; }
+                var input = new IntPtr(handle);
+                if (!Native.OwnedBy(input, fixtureProcessId) ||
+                    Native.ClassName(Native.GetAncestor(input, 2)) != Preview.CommonDialogClass) return;
+
+                // Submit the search on the dialog's own UI thread, as in the upstream fixture.
+                SetFocus(input);
+                if (Native.PostMessage(input, 0x0100, new IntPtr(13), new IntPtr(0x1c0001)) &&
+                    Native.PostMessage(input, 0x0101, new IntPtr(13), new IntPtr(unchecked((int)0xc01c0001))))
+                    timer.Stop();
+            };
+            return timer;
+        }
+
+        private static void ShowPickerSearchFixture(string folder, string title, string mode, string request)
+        {
+            var dialogClass = new Guid(mode == "save" ? "C0B4E2F3-BA21-4773-8DBA-335EC946EB8B" : "DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
+            var dialog = (ISearchFixtureDialog)Activator.CreateInstance(Type.GetTypeFromCLSID(dialogClass));
+            ISearchFixtureItem item = null;
+            try
+            {
+                // Use the upstream fixture's explicit folder and a fresh client identity for each search.
+                Guid client = Guid.NewGuid(), itemId = typeof(ISearchFixtureItem).GUID;
+                dialog.SetClientGuid(ref client);
+                uint options;
+                dialog.GetOptions(out options);
+                dialog.SetOptions(options | 0x40);
+                Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(folder, IntPtr.Zero, ref itemId, out item));
+                dialog.SetFolder(item);
+                dialog.SetTitle(title);
+                dialog.SetFileName("initial.txt");
+                using (var submit = PickerSearchSubmitTimer(request))
+                {
+                    submit.Start();
+                    int result = dialog.Show(IntPtr.Zero);
+                    if (result != unchecked((int)0x800704C7)) Marshal.ThrowExceptionForHR(result);
+                }
+            }
+            finally
+            {
+                if (item != null) Marshal.ReleaseComObject(item);
+                Marshal.ReleaseComObject(dialog);
+            }
+        }
+
+        private static void CheckPicker(TrayApp app, Hotkey shortcut, string folder, string mode,
+            string searchText = null, bool scrollSelection = false)
+        {
+            string id = Guid.NewGuid().ToString("N");
+            string title = "KeyboardPeek fixture " + id;
+            string request = searchText == null ? null : Path.Combine(folder, id + ".submit");
+            string arguments = "--picker " + Preview.QuoteItemPath(folder) + " " + Preview.QuoteItemPath(title) + " " + mode;
+            if (request != null) arguments += " " + Preview.QuoteItemPath(request);
             var start = new ProcessStartInfo(System.Windows.Forms.Application.ExecutablePath,
-                "--picker " + Preview.QuoteItemPath(folder) + " " + Preview.QuoteItemPath(title) + " " + mode)
+                arguments)
                 { UseShellExecute = false, CreateNoWindow = true };
             using (var fixture = Process.Start(start))
             {
@@ -469,7 +602,36 @@ namespace KeyboardPeek
                     Wait(() => !fixture.HasExited && (dialog = FindWindow("#32770", title)) != IntPtr.Zero &&
                         Native.OwnedBy(dialog, fixture.Id), "system file picker opened");
                     Focus(dialog);
-                    if (mode == "open")
+                    if (searchText != null)
+                    {
+                        var locationTarget = new PreviewTarget { Foreground = dialog, CommonPicker = true };
+                        Wait(() => {
+                            locationTarget.ShellView = Native.SingleVisibleChild(dialog, "SHELLDLL_DefView", null);
+                            return locationTarget.ShellView != IntPtr.Zero && String.Equals(CommonPickerSelection.WarmLocation(locationTarget),
+                                folder, StringComparison.OrdinalIgnoreCase);
+                        }, "picker starts in the dedicated test folder");
+                        var root = AutomationElement.FromHandle(dialog);
+                        AutomationElement search = null;
+                        var searchId = new PropertyCondition(AutomationElement.AutomationIdProperty, "SearchEditBox");
+                        Wait(() => (search = root.FindFirst(TreeScope.Descendants, searchId)) != null,
+                            "picker search field is available");
+                        var host = TreeWalker.RawViewWalker.GetParent(search);
+                        IntPtr input = host == null ? IntPtr.Zero : new IntPtr(host.Current.NativeWindowHandle);
+                        Check(input != IntPtr.Zero && Native.IsChild(dialog, input) && Native.OwnedBy(input, fixture.Id),
+                            "picker search input belongs to the fixture");
+                        search.SetFocus();
+                        var searchValue = (ValuePattern)search.GetCurrentPattern(ValuePattern.Pattern);
+                        searchValue.SetValue(searchText);
+                        Wait(() => searchValue.Current.Value == searchText, "picker accepted the search text");
+                        File.WriteAllText(request, input.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        Wait(() => {
+                            IntPtr view = Native.SingleVisibleChild(dialog, "SHELLDLL_DefView", null);
+                            if (view == IntPtr.Zero) return false;
+                            locationTarget.ShellView = view;
+                            return PickerSearchSelection.IsSearchLocation(CommonPickerSelection.WarmLocation(locationTarget));
+                        }, "picker entered its search view");
+                    }
+                    else if (mode == "open")
                     {
                         Select(dialog, "keyboard-test", false);
                         Select(dialog, "second", true);
@@ -477,10 +639,13 @@ namespace KeyboardPeek
                         Wait(() => app.PreviewStatus == SelectionWakeRetry.Describe(SelectionIssue.Multiple),
                             "picker rejects multiple selected rows", () => app.PreviewStatus ?? "no response");
                     }
-                    Select(dialog, "keyboard-test", false);
+                    var row = Select(dialog, searchText ?? "keyboard-test", false);
+                    if (scrollSelection) ScrollPickerSelectionOffscreen(dialog, row);
                     Tap(shortcut, dialog);
                     var session = WaitForPreview(app);
-                    Check(Native.GetForegroundWindow() == dialog, "picker focus is preserved");
+                    IntPtr foreground = Native.GetForegroundWindow();
+                    Check(foreground == dialog, "picker focus is preserved (active=" + Native.ClassName(foreground) +
+                        ", active-is-preview=" + (foreground == session.WindowHandle) + ")");
                     Tap(shortcut, dialog);
                     Wait(() => app.CurrentPreview == null && session.IsClosed, "picker preview can be toggled closed");
                 }
@@ -489,6 +654,7 @@ namespace KeyboardPeek
                     if (dialog != IntPtr.Zero && Native.OwnedBy(dialog, fixture.Id))
                         Native.PostMessage(dialog, 0x10, IntPtr.Zero, IntPtr.Zero);
                     if (!fixture.WaitForExit(2500)) fixture.Kill();
+                    if (request != null) File.Delete(request);
                 }
             }
         }
@@ -571,11 +737,16 @@ namespace KeyboardPeek
 
         private static bool HasText(DependencyObject parent)
         {
+            return HasText(parent, Body);
+        }
+
+        private static bool HasText(DependencyObject parent, string value)
+        {
             if (parent == null) return false;
             var text = parent as System.Windows.Controls.TextBox;
-            if (text != null && text.Text.Contains(Body)) return true;
+            if (text != null && text.Text.Contains(value)) return true;
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
-                if (HasText(VisualTreeHelper.GetChild(parent, i))) return true;
+                if (HasText(VisualTreeHelper.GetChild(parent, i), value)) return true;
             return false;
         }
 
@@ -669,6 +840,36 @@ namespace KeyboardPeek
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr FindWindow(string name, string title);
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetFocus(IntPtr window);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHCreateItemFromParsingName(string path, IntPtr context, ref Guid iid, out ISearchFixtureItem item);
+
+        [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ISearchFixtureItem { }
+
+        [ComImport, Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ISearchFixtureDialog
+        {
+            [PreserveSig] int Show(IntPtr owner);
+            void SetFileTypes(uint count, IntPtr types);
+            void SetFileTypeIndex(uint index);
+            void GetFileTypeIndex(out uint index);
+            void Advise(IntPtr sink, out uint cookie);
+            void Unadvise(uint cookie);
+            void SetOptions(uint options);
+            void GetOptions(out uint options);
+            void SetDefaultFolder(ISearchFixtureItem folder);
+            void SetFolder(ISearchFixtureItem folder);
+            void GetFolder(out ISearchFixtureItem folder);
+            void GetCurrentSelection(out ISearchFixtureItem selected);
+            void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+            void GetFileName(out IntPtr name);
+            void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+            void SetOkButtonLabel(); void SetFileNameLabel(); void GetResult(); void AddPlace(); void SetDefaultExtension(); void Close();
+            void SetClientGuid(ref Guid id);
+        }
+
         [DllImport("user32.dll")]
         private static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
         [DllImport("user32.dll")]

@@ -91,9 +91,14 @@ namespace TrackpadForceClick
 
         internal static IntPtr SingleVisibleChild(IntPtr root, string type, Point? point)
         {
+            return SingleVisibleChild(root, name => name == type, point);
+        }
+
+        internal static IntPtr SingleVisibleChild(IntPtr root, Func<string, bool> matches, Point? point)
+        {
             IntPtr match = IntPtr.Zero;
             EnumChildWindows(root, delegate(IntPtr child, IntPtr state) {
-                if (!IsWindowVisible(child) || ClassName(child) != type) return true;
+                if (!IsWindowVisible(child) || !matches(ClassName(child))) return true;
                 Rect bounds;
                 if (point.HasValue && (!GetWindowRect(child, out bounds) ||
                     point.Value.X < bounds.Left || point.Value.X >= bounds.Right ||
@@ -104,6 +109,30 @@ namespace TrackpadForceClick
             }, IntPtr.Zero);
             return match;
         }
+
+        internal static bool TryGetListSelectionCount(IntPtr list, out long count, out int error)
+        {
+            IntPtr result;
+            bool read = TrySendPreviewMessage(list, 0x1032, IntPtr.Zero, IntPtr.Zero, out result, out error);
+            count = result.ToInt64();
+            return read;
+        }
+
+        internal static bool TrySendPreviewMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
+            out IntPtr result, out int error)
+        {
+            // SendMessageTimeout can fail without setting an error. Keep all arguments blittable.
+            ClearLastError(0);
+            bool sent = SendMessageTimeout(window, message, wParam, lParam, 0x22, 80, out result) != IntPtr.Zero;
+            error = sent ? 0 : Marshal.GetLastWin32Error();
+            return sent;
+        }
+
+        [DllImport("kernel32.dll", EntryPoint = "SetLastError")] private static extern void ClearLastError(uint error);
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
+        private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
+            uint flags, uint timeout, out IntPtr result);
+
         [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] internal static extern bool IsChild(IntPtr parent,IntPtr child);
         [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr hwnd);

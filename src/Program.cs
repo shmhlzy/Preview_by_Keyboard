@@ -8,10 +8,10 @@ using System.Windows.Forms;
 using TrackpadForceClick;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyTitle("键盘文件预览")]
+[assembly: AssemblyTitle(KeyboardPeek.Program.Title)]
 [assembly: AssemblyProduct("KeyboardPeek")]
-[assembly: AssemblyVersion("0.2.1.0")]
-[assembly: AssemblyFileVersion("0.2.1.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
 
 namespace KeyboardPeek
 {
@@ -23,6 +23,7 @@ namespace KeyboardPeek
         internal static void Main(string[] args)
         {
             if (LocalPreviewPdf.RunWorkerIfRequested(args)) return;
+            if (LocalPreviewDwg.RunWorkerIfRequested(args)) return;
             bool trayOnly = Array.IndexOf(args, StartupRegistration.TrayArgument) >= 0;
             bool first;
             using (var instance = new Mutex(true, @"Local\KeyboardPeek", out first))
@@ -59,7 +60,8 @@ namespace KeyboardPeek
         private SettingsForm settings;
         private PreviewSession preview;
         private IntPtr previewSource, scope;
-        private string scopeError, loadNotice;
+        private string scopeError, lastNotifiedScopeError, loadNotice;
+        private int lastRegistrationAttempt;
         private bool exiting;
 
         internal TrayApp(string settingsPath, StartupRegistration startup = null)
@@ -115,6 +117,7 @@ namespace KeyboardPeek
                 settings.LoadOptions(options, notice, login);
             }
             loadNotice = null;
+            if (settings.WindowState == FormWindowState.Minimized) settings.WindowState = FormWindowState.Normal;
             settings.Show();
             settings.Activate();
         }
@@ -132,7 +135,9 @@ namespace KeyboardPeek
             catch (UnauthorizedAccessException e) { return "无法保存设置。" + e.Message; }
             catch (SecurityException e) { return "无法保存设置。" + e.Message; }
 
-            if (!options.Shortcut.Equals(candidate.Shortcut) || options.Keep != candidate.Keep) ClosePreview();
+            bool shortcutChanged = !options.Shortcut.Equals(candidate.Shortcut);
+            if (shortcutChanged || options.Keep != candidate.Keep) ClosePreview();
+            if (shortcutChanged) lastNotifiedScopeError = null;
             options = candidate;
             if (options.Keep && CurrentPreview != null)
                 preview.SetCloseOnFocusLoss(options.CloseOnFocusLoss);
@@ -147,10 +152,12 @@ namespace KeyboardPeek
         {
             if (exiting || tray == null) return;
             IntPtr foreground = Native.GetForegroundWindow();
-            if (!options.Keep && CurrentPreview != null && foreground != previewSource)
+            bool inPreview = IsPreviewWindow(foreground);
+            if (!options.Keep && CurrentPreview != null && foreground != IntPtr.Zero &&
+                foreground != previewSource && !inPreview)
                 ClosePreview();
 
-            if (!IsPreviewWindow(foreground) && !KeyboardSelection.AllowsHotkey(foreground))
+            if (!inPreview && !KeyboardSelection.AllowsHotkey(foreground))
             {
                 hotkeys.Release();
                 scope = IntPtr.Zero;
@@ -161,7 +168,8 @@ namespace KeyboardPeek
                 }
                 return;
             }
-            if (scope == foreground) return;
+            int now = Environment.TickCount;
+            if (scope == foreground && (scopeError == null || unchecked((uint)(now - lastRegistrationAttempt)) < 1000)) return;
             // Registering again while the same chord is down can turn key repeat into a new activation.
             if (!hotkeys.IsRegistered(options.Shortcut) && options.Shortcut.IsHeld())
             {
@@ -169,17 +177,18 @@ namespace KeyboardPeek
                 return;
             }
             scope = foreground;
+            lastRegistrationAttempt = now;
             scopeError = hotkeys.Acquire(options.Shortcut);
             UpdateTrayText();
-            if (scopeError != null)
+            if (scopeError != null && scopeError != lastNotifiedScopeError)
                 tray.ShowBalloonTip(4000, Program.Title, scopeError, ToolTipIcon.Warning);
+            lastNotifiedScopeError = scopeError;
         }
 
         private bool IsPreviewWindow(IntPtr foreground)
         {
-            IntPtr window = CurrentPreview == null ? IntPtr.Zero : preview.WindowHandle;
-            return window != IntPtr.Zero &&
-                (foreground == window || (foreground != IntPtr.Zero && Native.GetAncestor(foreground, 3) == window));
+            var active = CurrentPreview;
+            return active != null && active.OwnsForeground(foreground);
         }
 
         private void ActivatePreview()
@@ -219,6 +228,15 @@ namespace KeyboardPeek
             if (status == SelectionWakeRetry.Describe(SelectionIssue.SelectionPending) ||
                 status == SelectionWakeRetry.Describe(SelectionIssue.Multiple))
                 tray.ShowBalloonTip(2500, Program.Title, "请在文件列表中选中一个文件或文件夹。", ToolTipIcon.Info);
+            else if (status == SelectionWakeRetry.Describe(SelectionIssue.PickerSearchBudgetExceeded))
+                tray.ShowBalloonTip(2500, Program.Title, "搜索范围较大，本次预览未能核实选中项的路径。", ToolTipIcon.Info);
+            else if (status == SelectionWakeRetry.Describe(SelectionIssue.SearchPathUnavailable) ||
+                status == SelectionWakeRetry.Describe(SelectionIssue.SearchAccessDenied) ||
+                status == SelectionWakeRetry.Describe(SelectionIssue.SearchRowChanged) ||
+                status == SelectionWakeRetry.Describe(SelectionIssue.PickerSearchUnresolved) ||
+                status == SelectionWakeRetry.Describe(SelectionIssue.AmbiguousPickerItem) ||
+                status == SelectionWakeRetry.Describe(SelectionIssue.PickerLocationUnresolved))
+                tray.ShowBalloonTip(3000, Program.Title, status, ToolTipIcon.Info);
         }
 
         private void CheckHeldPreview()

@@ -59,23 +59,23 @@ namespace TrackpadForceClick
 
         internal static string SevenZipPath()
         {
-#if SURFACE_PEN_PEEK
-            string bundled = BundledSevenZipPath();
+            return SevenZipPath(PreviewExecutablePaths.IsAdministrator, BundledSevenZipPath, folder =>
+                PreviewExecutablePaths.InstalledExecutable(folder, Path.Combine("7-Zip", "7z.exe"), false));
+        }
+
+        internal static string SevenZipPath(bool elevated, Func<string> portable,
+            Func<Environment.SpecialFolder, string> installed)
+        {
+            // Elevated archive listings use the OS-provided tar executable.
+            if (elevated) return null;
+            string bundled = portable();
             if (bundled != null) return bundled;
             foreach (var location in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
             {
-                string directory = Environment.GetFolderPath(location);
-                if (string.IsNullOrEmpty(directory)) continue;
-                string path = Path.Combine(directory, "7-Zip", "7z.exe");
-                if (File.Exists(path)) return path;
+                string path = installed(location);
+                if (path != null) return path;
             }
             return null;
-#else
-            string executable = BundledSevenZipPath();
-            if (executable != null && LoginStartup.IsAdministrator &&
-                !ElevatedLoginTask.IsTrustedArchiveRuntime(typeof(LocalPreviewSevenZip).Assembly.Location)) return null;
-            return executable;
-#endif
         }
 
         // Returns false if the listing reached its display limit.
@@ -92,10 +92,9 @@ namespace TrackpadForceClick
             // The technical listing preserves names outside the Windows ANSI code page.
             bool prefersSevenZip = extension.Equals(".7z", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(".rar", StringComparison.OrdinalIgnoreCase);
-            string sevenZip = prefersSevenZip ? SevenZipPath() : null;
+            string sevenZip = SevenZipPath();
             string tar = SystemTarPath();
-            Func<bool> viaSevenZip = () => ReadWithSevenZip(path, entries, token,
-                prefersSevenZip ? sevenZip : SevenZipPath());
+            Func<bool> viaSevenZip = () => ReadWithSevenZip(path, entries, token, sevenZip);
             if (tar == null) complete = viaSevenZip();
             else
             {
@@ -104,7 +103,8 @@ namespace TrackpadForceClick
                     return RunListing(tar, "-tvf " + Preview.QuoteItemPath(path) + " --numeric-owner",
                         Encoding.GetEncoding((int)GetACP()), path, false, token, line => AddTarEntry(line, entries));
                 };
-                complete = sevenZip != null ? ReadWithFallback(viaSevenZip, viaTar) : ReadWithFallback(viaTar, viaSevenZip);
+                complete = sevenZip == null ? viaTar() : prefersSevenZip ?
+                    ReadWithFallback(viaSevenZip, viaTar) : ReadWithFallback(viaTar, viaSevenZip);
             }
 
             foreach (Entry entry in entries)
@@ -285,7 +285,7 @@ namespace TrackpadForceClick
                 RedirectStandardError = true,
                 StandardOutputEncoding = encoding
             };
-            if (sevenZip) startup.WorkingDirectory = Path.GetDirectoryName(executable);
+            startup.WorkingDirectory = Path.GetDirectoryName(executable);
             startup.EnvironmentVariables.Remove("TAR_READER_OPTIONS");
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
             using (var process = Process.Start(startup))

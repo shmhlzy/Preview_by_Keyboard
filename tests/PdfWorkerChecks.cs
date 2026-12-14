@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using TrackpadForceClick;
 
 namespace KeyboardPeek
@@ -42,8 +44,13 @@ namespace KeyboardPeek
 
         private static byte[] Render(string executable, string file, int index)
         {
-            var start = new ProcessStartInfo(Path.GetFullPath(executable),
-                "--trackpad-pdf-raster " + index + " 128 128 " + Preview.QuoteItemPath(file))
+            return ReadWorkerOutput(executable,
+                "--trackpad-pdf-raster " + index + " 128 128 " + Preview.QuoteItemPath(file), 10000);
+        }
+
+        internal static byte[] ReadWorkerOutput(string executable, string arguments, int timeout)
+        {
+            var start = new ProcessStartInfo(Path.GetFullPath(executable), arguments)
                 { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
             using (var process = Process.Start(start))
             using (var buffer = new MemoryStream())
@@ -51,7 +58,7 @@ namespace KeyboardPeek
                 var copy = process.StandardOutput.BaseStream.CopyToAsync(buffer);
                 try
                 {
-                    Check(process.WaitForExit(10000) && copy.Wait(1000) && process.ExitCode == 0,
+                    Check(process.WaitForExit(timeout) && copy.Wait(1000) && process.ExitCode == 0,
                         "the packaged worker exits promptly with its output");
                     return buffer.ToArray();
                 }
@@ -101,5 +108,33 @@ namespace TrackpadForceClick
     internal static partial class LocalPreviewChecks
     {
         internal static void WritePdfFixture(string path) { WritePdf(path); }
+
+        internal static int RunPackagedDwgWorker(string executable)
+        {
+            using (var files = new CadFixtures())
+            using (var runningTray = new Mutex(false, @"Local\KeyboardPeek"))
+            {
+                byte[] response = KeyboardPeek.PdfWorkerChecks.ReadWorkerOutput(executable,
+                    "--trackpad-dwg-raster " + Preview.QuoteItemPath(files.ClearDwg), 20000);
+                using (var input = new BinaryReader(new MemoryStream(response)))
+                {
+                    Check(input.ReadInt32() == 0x31475744 && input.ReadByte() == (byte)LocalPreviewIssue.None,
+                        "packaged DWG worker responds while a tray instance exists");
+                    input.ReadBoolean(); // partial-render flag
+                    int footerLength = input.ReadUInt16();
+                    Check(footerLength <= 512 && input.ReadBytes(footerLength).Length == footerLength,
+                        "packaged worker returns bounded sheet information");
+                    int width = input.ReadInt32(), height = input.ReadInt32();
+                    Check(width == 1800 && height > 0 && height <= 1200 &&
+                        Math.Abs((double)height / width - 0.5) < 0.01, "DWG raster retains drawing proportions");
+                    int stride = width * 4;
+                    byte[] pixels = input.ReadBytes(height * stride);
+                    Check(pixels.Length == height * stride && HasCadLines(BitmapSource.Create(width, height,
+                        96, 96, PixelFormats.Bgra32, null, pixels, stride)), "packaged DWG worker actually paints geometry");
+                }
+            }
+            Console.WriteLine("Packaged DWG worker rendered thumbnail-free geometry while a tray instance existed.");
+            return 4;
+        }
     }
 }

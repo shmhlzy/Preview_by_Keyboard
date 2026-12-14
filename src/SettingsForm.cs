@@ -21,7 +21,7 @@ namespace KeyboardPeek
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
         private readonly Label title = Label(Program.Title);
-        private readonly Label introduction = Label("选中文件或文件夹后按快捷键，在资源管理器、桌面和标准文件对话框中使用。");
+        private readonly Label introduction = Label("在资源管理器、桌面、标准文件对话框或 Everything 中选中一项，再按快捷键预览。焦点在搜索框或文件名输入框时，请先转到文件列表。");
         private readonly Label shortcutCaption = Label("预览快捷键");
         private readonly Label status = Label("");
         private readonly Label keepHint = Label("保留模式下，再按一次同一快捷键即可收起预览。");

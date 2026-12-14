@@ -21,13 +21,14 @@ namespace TrackpadForceClick
         private Action peekAction;
         private LocalPreviewKind displayedKind;
         private Grid paged;
+        private Border pageToolbar;
         private Border pageViewport;
         private ScrollViewer pageScroll;
         private Image pageImage;
         private TextBlock pageNumber;
         private Button previousPage, nextPage;
         private int pageIndex, pageCount;
-        private string pageTitle;
+        private string pageTitle, cadFooter;
         private bool waitingForPage;
         private PowerPointPage previewSlide;
         private WordPage previewWord;
@@ -59,6 +60,7 @@ namespace TrackpadForceClick
             };
             body = new Border { Child = Message("正在加载预览…") };
             footer = new TextBlock {
+                Name = "PreviewFooter",
                 Foreground = SystemColors.WindowTextBrush,
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -87,12 +89,15 @@ namespace TrackpadForceClick
         internal void Display(LocalPreviewContent content, BitmapSource pageFrame = null)
         {
             if (!string.IsNullOrEmpty(content.Title)) title.Text = content.Title;
+            cadFooter = content.CadFooter;
             bool usesPages = LocalPreviewContent.IsPaged(content.Kind);
+            if (pageFrame == null) waitingForPage = false;
             if (!waitingForPage || !usesPages || content.PageIndex != pageIndex)
-                DisplayFooter(content.Summary);
+                DisplayFooter(priorSummary = content.Summary);
             if (!usesPages || content.Kind != displayedKind) ResetPagedView();
             if (content.PowerPoint == PowerPointPreviewState.None) previewSlide = null;
-            if (content.Word == WordPreviewState.None) previewWord = null;
+            if (content.Kind != displayedKind || content.PageImage == null ||
+                (content.Kind != LocalPreviewKind.RichDocument && content.Word == WordPreviewState.None)) ResetWordPage();
             displayedKind = content.Kind;
             switch (content.Kind)
             {
@@ -100,7 +105,8 @@ namespace TrackpadForceClick
                 case LocalPreviewKind.Text: body.Child = ShowText(content.Text); break;
                 case LocalPreviewKind.Archive: body.Child = ShowArchive(content.Entries); break;
                 case LocalPreviewKind.Pdf:
-                case LocalPreviewKind.Visio: ShowPage(content, pageFrame); break;
+                case LocalPreviewKind.Visio:
+                case LocalPreviewKind.Cad: ShowPage(content, pageFrame); break;
                 case LocalPreviewKind.RichDocument:
                     body.Child = content.PageImage == null ? ShowOffice(content) : ShowDocumentPage(content);
                     break;
@@ -136,6 +142,7 @@ namespace TrackpadForceClick
                 DisplayFooter(message);
                 return;
             }
+            ResetWordPage();
             body.Child = Message(message);
             DisplayFooter(null);
         }
@@ -144,10 +151,18 @@ namespace TrackpadForceClick
         {
             ResetPagedView();
             previewSlide = null;
-            previewWord = null;
+            ResetWordPage();
             body.Child = null;
             SetPeekAction(null);
+            cadFooter = null;
             DisplayFooter(null);
+        }
+
+        private void ResetWordPage()
+        {
+            if (previewWord == null) return;
+            previewWord.Clear();
+            previewWord = null;
         }
 
         internal void SetPeekAction(Action action, string label = null, bool enabled = true, string tip = null)
@@ -176,7 +191,8 @@ namespace TrackpadForceClick
 
         private void DisplayFooter(string text)
         {
-            footer.Text = text ?? string.Empty;
+            footer.Text = string.IsNullOrEmpty(cadFooter) ? text ?? string.Empty :
+                string.IsNullOrEmpty(text) ? cadFooter : cadFooter + " · " + text;
             UpdateFooterVisibility();
         }
 
@@ -287,6 +303,43 @@ namespace TrackpadForceClick
                     label = issue == LocalPreviewIssue.CloudOnly ? "文件仅存在于云端" : "文件内容尚未完整下载";
                     background = Color.FromRgb(222, 240, 252);
                     foreground = Color.FromRgb(28, 84, 123);
+                    break;
+                case LocalPreviewIssue.NetworkUnavailable:
+                    label = "网络位置当前不可用";
+                    background = Color.FromRgb(231, 238, 248);
+                    foreground = Color.FromRgb(39, 64, 105);
+                    break;
+                case LocalPreviewIssue.NetworkTimeout:
+                    label = "网络文件读取超时";
+                    background = Color.FromRgb(231, 238, 248);
+                    foreground = Color.FromRgb(39, 64, 105);
+                    break;
+                case LocalPreviewIssue.NetworkUnreadable:
+                    label = "无法读取网络文件";
+                    background = Color.FromRgb(231, 238, 248);
+                    foreground = Color.FromRgb(39, 64, 105);
+                    break;
+                case LocalPreviewIssue.NetworkBusy:
+                    label = "网络预览仍在等待先前的读取";
+                    background = Color.FromRgb(231, 238, 248);
+                    foreground = Color.FromRgb(39, 64, 105);
+                    break;
+                case LocalPreviewIssue.DwgNoThumbnail:
+                case LocalPreviewIssue.VisioNoPreview:
+                case LocalPreviewIssue.DwfNoPreview:
+                case LocalPreviewIssue.DxfNoGeometry:
+                    label = issue == LocalPreviewIssue.DwgNoThumbnail ? "无缩略图预览" :
+                        issue == LocalPreviewIssue.DxfNoGeometry ? "无可预览的二维图形" : "无内嵌预览图";
+                    background = Color.FromRgb(231, 238, 248);
+                    foreground = Color.FromRgb(39, 64, 105);
+                    break;
+                case LocalPreviewIssue.DwgTooLarge:
+                case LocalPreviewIssue.DwgRenderFailed:
+                case LocalPreviewIssue.DwgRenderTimeout:
+                    label = issue == LocalPreviewIssue.DwgTooLarge ? "图纸超过 128 MiB" :
+                        issue == LocalPreviewIssue.DwgRenderTimeout ? "DWG 高清预览超时" : "无法生成 DWG 高清预览";
+                    background = Color.FromRgb(231, 238, 248);
+                    foreground = Color.FromRgb(39, 64, 105);
                     break;
                 default:
                     label = "无法读取";
@@ -411,7 +464,7 @@ namespace TrackpadForceClick
             if (content.PageImage == null)
                 return string.IsNullOrWhiteSpace(content.Text) ? Message("文档没有可显示的正文") : ShowText(content.Text);
 
-            var illustration = new Image { Source = content.PageImage, Stretch = Stretch.Uniform, Margin = new Thickness(10) };
+            var illustration = new Image { Name = "OfficePreviewArtwork", Source = content.PageImage, Stretch = Stretch.Uniform, Margin = new Thickness(10) };
             AutomationProperties.SetName(illustration, "文档缩略图");
             if (string.IsNullOrWhiteSpace(content.Text)) return illustration;
             var both = new Grid();
@@ -440,7 +493,6 @@ namespace TrackpadForceClick
                 Root.Content = page;
                 AutomationProperties.SetName(page, richDocument ? "格式化文档预览" : "Word 首页排版预览");
                 Root.SizeChanged += delegate { ResizePage(); };
-                Root.ScrollChanged += delegate { ResizePage(); };
                 copy.Click += delegate { CopyText(); };
                 var contextMenu = new ContextMenu();
                 contextMenu.Items.Add(copy);
@@ -460,8 +512,15 @@ namespace TrackpadForceClick
 
             private void ResizePage()
             {
-                double viewport = Root.ViewportWidth > 0 ? Root.ViewportWidth : Root.ActualWidth;
-                if (viewport > 24) page.Width = Math.Min(960, viewport - 24);
+                double width = Root.ActualWidth - page.Margin.Left - page.Margin.Right - SystemParameters.VerticalScrollBarWidth;
+                if (width > 0) page.Width = Math.Min(960, width);
+            }
+
+            internal void Clear()
+            {
+                page.Source = null;
+                text = null;
+                copy.IsEnabled = false;
             }
 
             private void CopyText()
@@ -570,20 +629,23 @@ namespace TrackpadForceClick
 
         private void ShowPage(LocalPreviewContent content, BitmapSource frame)
         {
-            bool visio = content.Kind == LocalPreviewKind.Visio;
+            bool diagram = content.Kind != LocalPreviewKind.Pdf;
             frame = frame ?? content.PageImage;
-            if (frame == null && !visio)
+            if (frame == null && !diagram)
             {
                 ShowError("无法显示 PDF 页面");
                 return;
             }
             bool firstPage = paged == null;
-            if (firstPage) CreatePagedView(visio);
+            if (firstPage) CreatePagedView(content.Kind);
             pageImage.Source = frame;
-            if (visio)
+            if (diagram)
                 pageViewport.Child = frame != null ? (FrameworkElement)pageImage :
-                    string.IsNullOrWhiteSpace(content.Text) ? Message("此页没有可预览的图形或文字") : ShowText(content.Text);
+                    content.Kind == LocalPreviewKind.Cad ? Message(content.Text ?? "此页没有可预览的图形") :
+                        string.IsNullOrWhiteSpace(content.Text) ? Message("此页没有可预览的图形或文字") : ShowText(content.Text);
             pageCount = Math.Max(1, content.PageCount);
+            pageToolbar.Visibility = content.Kind == LocalPreviewKind.Cad && pageCount == 1
+                ? Visibility.Collapsed : Visibility.Visible;
             pageTitle = content.PageTitle;
             int index = Math.Max(0, Math.Min(content.PageIndex, pageCount - 1));
             if (firstPage || index != pageIndex)
@@ -595,20 +657,22 @@ namespace TrackpadForceClick
             UpdatePageButtons();
         }
 
-        private void CreatePagedView(bool visio)
+        private void CreatePagedView(LocalPreviewKind kind)
         {
+            bool diagram = kind != LocalPreviewKind.Pdf;
             paged = new Grid();
             paged.RowDefinitions.Add(new RowDefinition());
             paged.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             pageImage = new Image {
                 Name = "PreviewPageImage",
                 Stretch = Stretch.Uniform,
-                VerticalAlignment = visio ? VerticalAlignment.Center : VerticalAlignment.Top,
+                VerticalAlignment = diagram ? VerticalAlignment.Center : VerticalAlignment.Top,
                 HorizontalAlignment = HorizontalAlignment.Center
             };
-            AutomationProperties.SetName(pageImage, visio ? "Visio 图纸" : "PDF 页面");
+            AutomationProperties.SetName(pageImage, kind == LocalPreviewKind.Cad ? "CAD 图纸" :
+                kind == LocalPreviewKind.Visio ? "Visio 图纸" : "PDF 页面");
             pageViewport = new Border();
-            if (visio)
+            if (diagram)
             {
                 pageViewport.Background = SystemColors.ControlLightBrush;
                 pageViewport.Padding = new Thickness(12);
@@ -650,7 +714,7 @@ namespace TrackpadForceClick
             navigation.Children.Add(previousPage);
             navigation.Children.Add(pageNumber);
             navigation.Children.Add(nextPage);
-            var toolbar = new Border { Background = SystemColors.ControlBrush, Child = navigation };
+            var toolbar = pageToolbar = new Border { Background = SystemColors.ControlBrush, Child = navigation };
             toolbar.SizeChanged += delegate {
                 if (pageNumber != null)
                     pageNumber.MaxWidth = Math.Max(48, toolbar.ActualWidth - previousPage.ActualWidth - nextPage.ActualWidth - 22);
@@ -659,6 +723,15 @@ namespace TrackpadForceClick
             paged.Children.Add(pageViewport);
             paged.Children.Add(toolbar);
             body.Child = paged;
+        }
+
+        private string priorSummary;
+        internal void CancelPageWait()
+        {
+            if (!waitingForPage) return;
+            waitingForPage = false;
+            DisplayFooter(priorSummary);
+            UpdatePageButtons();
         }
 
         private void RequestPage(int page)
@@ -684,6 +757,7 @@ namespace TrackpadForceClick
             if (pageImage != null) pageImage.Source = null;
             paged = null;
             pageViewport = null;
+            pageToolbar = null;
             pageScroll = null;
             pageImage = null;
             pageNumber = null;

@@ -3,8 +3,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $workspace = Split-Path -Parent $PSScriptRoot
-$dependency = 'TrackpadForceClick-2.3.0-Windows-x64-Portable'
-$dependencyZip = Join-Path $workspace "TrackpadForceClick\release\$dependency.zip"
+$dependencyZip = Join-Path $workspace 'GitHub\TrackpadForceClick-Public\release\TrackpadForceClick-2.6.2-Windows-x64-Portable.zip'
 if (!$SevenZipDirectory -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'tools\7-Zip\7z.exe') -PathType Leaf)) {
     $SevenZipDirectory = Join-Path $PSScriptRoot 'tools\7-Zip'
 }
@@ -38,6 +37,7 @@ if ($SevenZipDirectory) {
 foreach ($file in @('README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.txt')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $stage
 }
+
 $version = [version](Get-Item -LiteralPath (Join-Path $stage 'KeyboardPeek.exe')).VersionInfo.FileVersion
 $output = Join-Path $release "KeyboardPeek-$($version.ToString(3))-Windows-x64-Portable.zip"
 Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $stage).FullName -DestinationPath $output -Force

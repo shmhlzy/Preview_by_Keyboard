@@ -1,15 +1,293 @@
+diff --git a/src/CommonPickerSelection.cs b/src/CommonPickerSelection.cs
+--- a/src/CommonPickerSelection.cs
++++ b/src/CommonPickerSelection.cs
+@@ -146,9 +146,9 @@ namespace TrackpadForceClick
+                 request.Add(AutomationElement.ProcessIdProperty);
+                 row = hit.GetUpdatedCache(request).Cached;
+             }
+-            if (!String.Equals(row.Name, name, StringComparison.Ordinal) || row.IsOffscreen ||
++            if (!String.Equals(row.Name, name, StringComparison.Ordinal) ||
+                 (row.ControlType != ControlType.ListItem && row.ControlType != ControlType.DataItem) ||
+-                !row.BoundingRectangle.Contains(target.Point.X, target.Point.Y) ||
++                (!target.KeyboardSelection && (row.IsOffscreen || !row.BoundingRectangle.Contains(target.Point.X, target.Point.Y))) ||
+                 controls.ProcessId != (uint)row.ProcessId) return false;
+ 
+             if (!checkParent) return true;
+diff --git a/src/LocalPreviewDwg.cs b/src/LocalPreviewDwg.cs
+--- a/src/LocalPreviewDwg.cs
++++ b/src/LocalPreviewDwg.cs
+@@ -82,12 +82,7 @@ namespace TrackpadForceClick
+             catch (Exception ex)
+             {
+                 Debug.WriteLine(ex);
+-                if (PreviewNetwork.IsRemote(args[1]))
+-                {
+-                    var issue = PreviewNetwork.Issue(ex);
+-                    if (issue == LocalPreviewIssue.NetworkUnavailable || issue == LocalPreviewIssue.NetworkTimeout)
+-                        raster.Issue = issue;
+-                }
++                raster.Issue = WorkerFailure(PreviewNetwork.IsRemote(args[1]), ex);
+             }
+             try
+             {
+@@ -98,6 +93,18 @@ namespace TrackpadForceClick
+             return true;
+         }
+ 
++        internal static LocalPreviewIssue WorkerFailure(bool remote, Exception error)
++        {
++            if (!remote) return LocalPreviewIssue.DwgRenderFailed;
++            var issue = PreviewNetwork.Issue(error);
++            if (issue == LocalPreviewIssue.NetworkUnavailable || issue == LocalPreviewIssue.NetworkTimeout ||
++                (issue == LocalPreviewIssue.NetworkUnreadable && (error is IOException ||
++                    error is UnauthorizedAccessException || error is System.Security.SecurityException ||
++                    error is LocalPreviewReadException)))
++                return issue;
++            return LocalPreviewIssue.DwgRenderFailed;
++        }
++
+         // Run the CAD parser only in the disposable worker process.
+         [MethodImpl(MethodImplOptions.NoInlining)]
+         private static void Render(string path, DwgRaster result)
+diff --git a/src/LocalPreviewSevenZip.cs b/src/LocalPreviewSevenZip.cs
+--- a/src/LocalPreviewSevenZip.cs
++++ b/src/LocalPreviewSevenZip.cs
+@@ -59,22 +59,23 @@ namespace TrackpadForceClick
+ 
+         internal static string SevenZipPath()
+         {
+-#if SURFACE_PEN_PEEK
+-            // The pen release uses the machine's installed copy of 7-Zip.
++            return SevenZipPath(PreviewExecutablePaths.IsAdministrator, BundledSevenZipPath, folder =>
++                PreviewExecutablePaths.InstalledExecutable(folder, Path.Combine("7-Zip", "7z.exe"), false));
++        }
++
++        internal static string SevenZipPath(bool elevated, Func<string> portable,
++            Func<Environment.SpecialFolder, string> installed)
++        {
++            // Elevated archive listings use the OS-provided tar executable.
++            if (elevated) return null;
++            string bundled = portable();
++            if (bundled != null) return bundled;
+             foreach (var location in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
+             {
+-                string directory = Environment.GetFolderPath(location);
+-                if (string.IsNullOrEmpty(directory)) continue;
+-                string path = Path.Combine(directory, "7-Zip", "7z.exe");
+-                if (File.Exists(path)) return path;
++                string path = installed(location);
++                if (path != null) return path;
+             }
+             return null;
+-#else
+-            string executable = BundledSevenZipPath();
+-            if (executable != null && LoginStartup.IsAdministrator &&
+-                !ElevatedLoginTask.IsTrustedArchiveRuntime(typeof(LocalPreviewSevenZip).Assembly.Location)) return null;
+-            return executable;
+-#endif
+         }
+ 
+         // Returns false if the listing reached its display limit.
+@@ -284,7 +285,7 @@ namespace TrackpadForceClick
+                 RedirectStandardError = true,
+                 StandardOutputEncoding = encoding
+             };
+-            if (sevenZip) startup.WorkingDirectory = Path.GetDirectoryName(executable);
++            startup.WorkingDirectory = Path.GetDirectoryName(executable);
+             startup.EnvironmentVariables.Remove("TAR_READER_OPTIONS");
+             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+             using (var process = Process.Start(startup))
+diff --git a/src/Preview.cs b/src/Preview.cs
+--- a/src/Preview.cs
++++ b/src/Preview.cs
+@@ -252,25 +252,29 @@ namespace TrackpadForceClick
+ 
+         internal static string PeekPath()
+         {
+-            // A tray started with administrator privileges must not launch
+-            // optional preview executables from a per-user installation.
+-#if SURFACE_PEN_PEEK
+-            bool machineInstallOnly = false;
+-#else
+-            bool machineInstallOnly = LoginStartup.IsAdministrator;
+-#endif
++            bool machineInstallOnly = PreviewExecutablePaths.IsAdministrator;
++            return PeekPath(machineInstallOnly, (folder, relative) =>
++                PreviewExecutablePaths.InstalledExecutable(folder, relative, machineInstallOnly), CachedCustomPeekPath);
++        }
++
++        internal static string PeekPath(bool machineInstallOnly, Func<Environment.SpecialFolder, string, string> installed,
++            Func<string> custom)
++        {
+             var folders = machineInstallOnly ? new[] { Environment.SpecialFolder.ProgramFiles } :
+                 new[] { Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ProgramFiles };
+             foreach (var folder in folders)
+             {
+-                string root = Path.Combine(Environment.GetFolderPath(folder), "PowerToys");
+-                foreach (string dir in new[] { Path.Combine(root, "WinUI3Apps"), root })
++                foreach (string dir in new[] { Path.Combine("PowerToys", "WinUI3Apps"), "PowerToys" })
+                 {
+-                    string path = Path.Combine(dir, "PowerToys.Peek.UI.exe");
+-                    if (File.Exists(path)) return path;
++                    string path = installed(folder, Path.Combine(dir, "PowerToys.Peek.UI.exe"));
++                    if (path != null) return path;
+                 }
+             }
+-            if (machineInstallOnly) return null;
++            return machineInstallOnly ? null : custom();
++        }
++
++        private static string CachedCustomPeekPath()
++        {
+             lock (CustomPeekPathLock)
+             {
+                 if (hasCustomPeekPathResult && unchecked((uint)(Environment.TickCount - customPeekPathCheckedAt)) < 3000)
+diff --git a/src/PreviewExecutablePaths.cs b/src/PreviewExecutablePaths.cs
+new file mode 100644
+--- /dev/null
++++ b/src/PreviewExecutablePaths.cs
+@@ -0,0 +1,41 @@
++using System;
++using System.IO;
++using System.Security;
++using System.Security.Principal;
++
++namespace TrackpadForceClick
++{
++    internal static class PreviewExecutablePaths
++    {
++        internal static readonly bool IsAdministrator = HasAdministratorToken();
++
++        private static bool HasAdministratorToken()
++        {
++            using (var identity = WindowsIdentity.GetCurrent())
++                return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
++        }
++
++        internal static string InstalledExecutable(Environment.SpecialFolder folder, string relative, bool machineOnly)
++        {
++            string root = Environment.GetFolderPath(folder);
++            if (string.IsNullOrEmpty(root)) return null;
++            string executable = Path.Combine(root, relative);
++            if (!File.Exists(executable)) return null;
++            if (!machineOnly) return executable;
++
++            // A machine installation must stay in the real Program Files tree.
++            try
++            {
++                for (string part = executable; part != null; part = Path.GetDirectoryName(part))
++                {
++                    if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0) return null;
++                    if (string.Equals(part, root, StringComparison.OrdinalIgnoreCase)) return executable;
++                }
++            }
++            catch (IOException) { }
++            catch (UnauthorizedAccessException) { }
++            catch (SecurityException) { }
++            return null;
++        }
++    }
++}
+diff --git a/src/PreviewNative.cs b/src/PreviewNative.cs
+--- a/src/PreviewNative.cs
++++ b/src/PreviewNative.cs
+@@ -90,10 +90,15 @@ namespace TrackpadForceClick
+         }
+ 
+         internal static IntPtr SingleVisibleChild(IntPtr root, string type, Point? point)
++        {
++            return SingleVisibleChild(root, name => name == type, point);
++        }
++
++        internal static IntPtr SingleVisibleChild(IntPtr root, Func<string, bool> matches, Point? point)
+         {
+             IntPtr match = IntPtr.Zero;
+             EnumChildWindows(root, delegate(IntPtr child, IntPtr state) {
+-                if (!IsWindowVisible(child) || ClassName(child) != type) return true;
++                if (!IsWindowVisible(child) || !matches(ClassName(child))) return true;
+                 Rect bounds;
+                 if (point.HasValue && (!GetWindowRect(child, out bounds) ||
+                     point.Value.X < bounds.Left || point.Value.X >= bounds.Right ||
+@@ -104,6 +109,30 @@ namespace TrackpadForceClick
+             }, IntPtr.Zero);
+             return match;
+         }
++
++        internal static bool TryGetListSelectionCount(IntPtr list, out long count, out int error)
++        {
++            IntPtr result;
++            bool read = TrySendPreviewMessage(list, 0x1032, IntPtr.Zero, IntPtr.Zero, out result, out error);
++            count = result.ToInt64();
++            return read;
++        }
++
++        internal static bool TrySendPreviewMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
++            out IntPtr result, out int error)
++        {
++            // SendMessageTimeout can fail without setting an error. Keep all arguments blittable.
++            ClearLastError(0);
++            bool sent = SendMessageTimeout(window, message, wParam, lParam, 0x22, 80, out result) != IntPtr.Zero;
++            error = sent ? 0 : Marshal.GetLastWin32Error();
++            return sent;
++        }
++
++        [DllImport("kernel32.dll", EntryPoint = "SetLastError")] private static extern void ClearLastError(uint error);
++        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
++        private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
++            uint flags, uint timeout, out IntPtr result);
++
+         [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
+         [DllImport("user32.dll")] internal static extern bool IsChild(IntPtr parent,IntPtr child);
+         [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr hwnd);
 diff --git a/src/PreviewPreparation.cs b/src/PreviewPreparation.cs
 --- a/src/PreviewPreparation.cs
 +++ b/src/PreviewPreparation.cs
-@@ -69,3 +69,4 @@
+@@ -42,9 +42,9 @@ namespace TrackpadForceClick
+                 case SelectionIssue.ViewPending: return "尚未定位到当前文件视图";
+                 case SelectionIssue.SelectionPending: return "指针下的项目尚未成为当前选项";
+                 case SelectionIssue.ItemChanged: return "指针命中项与资源管理器选项尚未一致";
+-                case SelectionIssue.SearchAccessDenied: return "没有权限读取搜索窗口，请检查两个程序的运行权限是否一致";
++                case SelectionIssue.SearchAccessDenied: return "无法读取搜索窗口，请尝试以普通权限运行搜索工具";
+                 case SelectionIssue.SearchPathUnavailable: return "请显示名称和路径列，旧版请启用“状态栏显示选中内容”";
+-                case SelectionIssue.SearchRowChanged: return "搜索结果在按压时已变化，请重新深按";
++                case SelectionIssue.SearchRowChanged: return "搜索结果已变化，请重新按快捷键预览";
+                 case SelectionIssue.Editing: return "正在编辑文本";
+                 case SelectionIssue.Blank: return "指针位于空白处或文件列表之外";
+                 case SelectionIssue.CoveredItemPending: return "尚未确认旧预览窗下的文件项";
+@@ -82,6 +82,7 @@ namespace TrackpadForceClick
+         internal System.Windows.Rect HoverBounds = System.Windows.Rect.Empty;
          internal bool Desktop;
          internal bool CommonPicker;
 +        internal bool KeyboardSelection { get; set; }
-         internal System.Windows.Rect PickerRowBounds = System.Windows.Rect.Empty;
+         internal SearchSource Search;
+         internal int SearchPid;
+         internal string SearchPath;
 diff --git a/src/PreviewSession.cs b/src/PreviewSession.cs
 --- a/src/PreviewSession.cs
 +++ b/src/PreviewSession.cs
-@@ -186,4 +186,8 @@
+@@ -111,6 +111,19 @@ namespace TrackpadForceClick
+                 return warm == null ? windowHandle : warm.WindowHandle;
+             }
+         }
++
++        internal bool OwnsForeground(IntPtr foreground)
++        {
++            if (closed || foreground == IntPtr.Zero) return false;
++            IntPtr root = Native.GetAncestor(foreground, 2);
++            IntPtr owner = Native.GetAncestor(foreground, 3);
++            IntPtr window = WindowHandle;
++            if (window != IntPtr.Zero) return foreground == window || root == window || owner == window;
++            int pid = ProcessId;
++            return WarmPeek.IsPeekWindow(foreground, pid) || WarmPeek.IsPeekWindow(root, pid) ||
++                WarmPeek.IsPeekWindow(owner, pid);
++        }
++
+         internal bool UsedResident { get; private set; }
+         internal long SelectionMilliseconds { get; private set; }
+         internal long DispatchMilliseconds { get; private set; }
+@@ -191,7 +204,11 @@ namespace TrackpadForceClick
+             if (thread == 0) return;
+             pickerWindowHandler = delegate(IntPtr hook, uint kind, IntPtr window, int obj, int child, uint eventThread, uint time) {
                  if (obj == 0 && child == 0 && (kind == ObjectDestroyed || kind == ObjectHidden) &&
 -                    (window == target.Foreground || window == target.ShellView)) Close();
 +                    (window == target.Foreground || window == target.ShellView))
@@ -19,7 +297,8 @@ diff --git a/src/PreviewSession.cs b/src/PreviewSession.cs
 +                }
              };
              pickerWindowHook = Native.SetWinEventHook(ObjectDestroyed, ObjectHidden, IntPtr.Zero,
-@@ -1197,5 +1201,10 @@
+                 pickerWindowHandler, processId, thread, 0);
+@@ -1361,6 +1378,11 @@ namespace TrackpadForceClick
              SetCloseOnFocusLoss(enabled, justReleased: false);
          }
  
@@ -30,17 +309,275 @@ diff --git a/src/PreviewSession.cs b/src/PreviewSession.cs
 +
          private void SetCloseOnFocusLoss(bool enabled, bool justReleased)
          {
+             if (closed || !keptAfterRelease) return;
+diff --git a/src/SearchResultSelection.cs b/src/SearchResultSelection.cs
+--- a/src/SearchResultSelection.cs
++++ b/src/SearchResultSelection.cs
+@@ -5,30 +5,48 @@ using System.IO;
+ using System.Runtime.InteropServices;
+ using System.Text;
+ using System.Windows.Automation;
++using Microsoft.Win32.SafeHandles;
+ using UiaRect = System.Windows.Rect;
+ 
+ namespace TrackpadForceClick
+ {
+-    internal enum SearchSource { None, Everything }
++    internal enum SearchSource
++    {
++        None, Everything,
++    }
+ 
+     // Search results belong to a particular window. A second SDK query can have
+     // a different filter, order or database, even if the visible text is identical.
+     internal static class SearchResultSelection
+     {
+         private const StringComparison IgnoreCase = StringComparison.OrdinalIgnoreCase;
++        [ThreadStatic] private static WindowIdentity lastKeyboardWindow;
++
++        private sealed class WindowIdentity
++        {
++            internal IntPtr Window;
++            internal int ProcessId;
++            internal string ClassName;
++            internal object SearchPrograms;
++            internal SearchSource Source;
++        }
+ 
+         internal static bool IsList(string type)
+         {
+             return type.Equals("SysListView32", IgnoreCase) || type.Equals("EVERYTHING_LISTVIEW", IgnoreCase);
+         }
+ 
++        private static bool IsEverythingWindow(string type)
++        {
++            return type.Equals("EVERYTHING", IgnoreCase) || type.StartsWith("EVERYTHING_(", IgnoreCase);
++        }
++
+         internal static SearchSource Identify(string executable, string windowClass)
+         {
+             if (string.IsNullOrEmpty(executable) || !executable.EndsWith(".exe", IgnoreCase)) return SearchSource.None;
+             string name = Path.GetFileNameWithoutExtension(executable);
+             if ((name.Equals("Everything", IgnoreCase) || name.Equals("Everything64", IgnoreCase) ||
+-                name.Equals("Everything32", IgnoreCase)) && (windowClass.Equals("EVERYTHING", IgnoreCase) ||
+-                windowClass.StartsWith("EVERYTHING_(", IgnoreCase))) return SearchSource.Everything;
++                name.Equals("Everything32", IgnoreCase)) && IsEverythingWindow(windowClass)) return SearchSource.Everything;
+             return SearchSource.None;
+         }
+ 
+@@ -40,12 +58,68 @@ namespace TrackpadForceClick
+                 Native.GetAncestor(hit, 2) != root || !Native.IsWindowVisible(hit)) return null;
+             uint pid;
+             if (Native.GetWindowThreadProcessId(root, out pid) == 0 || !Native.OwnedBy(hit, (int)pid)) return null;
+-            SearchSource source = Identify(ElevatedPipe.ProcessImage((int)pid), Native.ClassName(root));
++            var source = Identify(ReadProcessImage((int)pid), Native.ClassName(root));
+             if (source == SearchSource.None) return null;
+-            return new PreviewTarget { Search = source, SearchPid = (int)pid, ShellView = hit, Hit = hit,
++            return CreateTarget(root, foregroundAtDown, hit, (int)pid, source, point);
++        }
++
++        internal static PreviewTarget CaptureKeyboard(IntPtr root)
++        {
++            if (root == IntPtr.Zero || Native.GetForegroundWindow() != root) return null;
++            string windowClass = Native.ClassName(root);
++            if (!IsEverythingWindow(windowClass)) return null;
++            uint pid;
++            if (Native.GetWindowThreadProcessId(root, out pid) == 0) return null;
++            SearchSource source = IdentifyKeyboardWindow(root, (int)pid, windowClass);
++            if (source == SearchSource.None) return null;
++            IntPtr list = Native.SingleVisibleChild(root, IsList, null);
++            Native.Rect bounds;
++            if (list == IntPtr.Zero || Native.GetAncestor(list, 2) != root || !Native.OwnedBy(list, (int)pid) ||
++                !Native.GetWindowRect(list, out bounds) ||
++                bounds.Left >= bounds.Right || bounds.Top >= bounds.Bottom) return null;
++            var point = new Point(bounds.Left + (bounds.Right - bounds.Left) / 2,
++                bounds.Top + (bounds.Bottom - bounds.Top) / 2);
++            var target = CreateTarget(root, root, list, (int)pid, source, point);
++            target.KeyboardSelection = true;
++            return target;
++        }
++
++        private static SearchSource IdentifyKeyboardWindow(IntPtr root, int pid, string windowClass)
++        {
++            object searchPrograms = null;
++            var cached = lastKeyboardWindow;
++            if (cached != null && cached.Window == root && cached.ProcessId == pid &&
++                cached.ClassName == windowClass && ReferenceEquals(cached.SearchPrograms, searchPrograms))
++                return cached.Source;
++            var source = Identify(ReadProcessImage(pid), windowClass);
++            lastKeyboardWindow = new WindowIdentity { Window = root, ProcessId = pid, ClassName = windowClass,
++                SearchPrograms = searchPrograms, Source = source };
++            return source;
++        }
++
++        private static PreviewTarget CreateTarget(IntPtr root, IntPtr foregroundAtDown, IntPtr list,
++            int pid, SearchSource source, Point point)
++        {
++            return new PreviewTarget { Search = source, SearchPid = pid, ShellView = list, Hit = list,
+                 Foreground = root, ForegroundAtDown = foregroundAtDown, Point = point };
+         }
+ 
++        private static string ReadProcessImage(int pid)
++        {
++            const uint queryLimitedInformation = 0x1000;
++            using (var process = OpenProcess(queryLimitedInformation, false, pid))
++            {
++                if (process.IsInvalid) return null;
++                var path = new StringBuilder(512);
++                int size = path.Capacity;
++                if (QueryFullProcessImageName(process, 0, path, ref size)) return path.ToString();
++                if (Marshal.GetLastWin32Error() != 122) return null; // ERROR_INSUFFICIENT_BUFFER
++                path.Capacity = 32768;
++                size = path.Capacity;
++                return QueryFullProcessImageName(process, 0, path, ref size) ? path.ToString() : null;
++            }
++        }
++
+         internal static PreviewTarget Capture(IntPtr root, IntPtr atDown)
+         {
+             Point point;
+@@ -188,16 +262,22 @@ namespace TrackpadForceClick
+             if (!row.Current.HasKeyboardFocus) return null;
+             IntPtr focus = FindWindowEx(target.Foreground, IntPtr.Zero, "EVERYTHING_RESULT_LIST_FOCUS", null);
+             if (focus == IntPtr.Zero || !Native.OwnedBy(focus,target.SearchPid)) return null;
+-            var buffer = new StringBuilder(32768);
+-            IntPtr length;
+-            ClearLastError(0);
+-            if (GetText(focus, 0x000D, new IntPtr(buffer.Capacity), buffer, 0x22, 80, out length) == IntPtr.Zero)
++            const int capacity = 32768;
++            var text = new char[capacity];
++            var buffer = GCHandle.Alloc(text, GCHandleType.Pinned);
++            try
+             {
+-                CheckAccess(Marshal.GetLastWin32Error());
+-                return null;
++                IntPtr length;
++                int error;
++                if (!Native.TrySendPreviewMessage(focus, 0x000D, new IntPtr(capacity), buffer.AddrOfPinnedObject(), out length, out error))
++                {
++                    CheckAccess(error);
++                    return null;
++                }
++                if (length.ToInt64() <= 0 || length.ToInt64() >= capacity - 1) return null;
++                return CheckedFullPath(new string(text, 0, length.ToInt32()), name);
+             }
+-            if (length.ToInt64() <= 0 || length.ToInt64() >= buffer.Capacity - 1) return null;
+-            return CheckedFullPath(buffer.ToString(),name);
++            finally { buffer.Free(); }
+         }
+ 
+         // The pre-1.4 owner-drawn list exposes the name and selection but no
+@@ -246,56 +326,75 @@ namespace TrackpadForceClick
+             // Avoid materializing thousands of selected rows in a native list.
+             if (Native.ClassName(target.ShellView).Equals("SysListView32",IgnoreCase))
+             {
+-                IntPtr count;
+-                ClearLastError(0);
+-                if (ListMessage(target.ShellView,0x1032,IntPtr.Zero,IntPtr.Zero,0x22,80,out count) == IntPtr.Zero)
++                long count;
++                int error;
++                if (!Native.TryGetListSelectionCount(target.ShellView, out count, out error))
+                 {
+-                    CheckAccess(Marshal.GetLastWin32Error());
++                    CheckAccess(error);
+                     return null;
+                 }
+-                if (count.ToInt64() > 1) { issue = SelectionIssue.Multiple; return null; }
++                if (count > 1) { issue = SelectionIssue.Multiple; return null; }
+             }
+             var list = AutomationElement.FromHandle(target.ShellView);
+             object pattern;
+             if (list == null || list.Current.ProcessId != target.SearchPid ||
+                 !list.TryGetCurrentPattern(SelectionPattern.Pattern,out pattern)) return null;
+-            var selected = ((SelectionPattern)pattern).Current.GetSelection();
++            var selection = (SelectionPattern)pattern;
++            var selected = selection.Current.GetSelection();
+             if (selected.Length != 1)
+             { issue = selected.Length > 1 ? SelectionIssue.Multiple : SelectionIssue.SelectionPending; return null; }
+             var row = selected[0];
+             var current = row.Current;
+             var bounds = current.BoundingRectangle;
+-            if (current.ProcessId != target.SearchPid || current.IsOffscreen ||
++            if (current.ProcessId != target.SearchPid ||
+                 (current.ControlType != ControlType.DataItem && current.ControlType != ControlType.ListItem) ||
+-                !AtPoint(list.Current.BoundingRectangle, bounds, target.Point))
++                (!target.KeyboardSelection && (current.IsOffscreen ||
++                    !AtPoint(list.Current.BoundingRectangle, bounds, target.Point))))
+             { issue = SelectionIssue.SelectionPending; return null; }
+ 
+             string name = current.Name;
++            if (target.KeyboardSelection) target.HitNameCellBounds = UiaRect.Empty;
+             string path = DirectPath(target,row,name);
+             if (path == null) { issue = SelectionIssue.SearchPathUnavailable; return null; }
+             if (target.SearchPath != null && !string.Equals(path,target.SearchPath,StringComparison.Ordinal))
+             { issue = SelectionIssue.SearchRowChanged; return null; }
+-            if (row.Current.Name != name || !AtPoint(list.Current.BoundingRectangle,row.Current.BoundingRectangle,target.Point))
++            if (row.Current.Name != name)
++            { issue = SelectionIssue.SearchRowChanged; return null; }
++            if (target.KeyboardSelection)
++            {
++                // A query or sort can replace the selected row while reading its cells.
++                var remaining = selection.Current.GetSelection();
++                if (remaining.Length != 1 || !Automation.Compare(row, remaining[0]))
++                { issue = SelectionIssue.SearchRowChanged; return null; }
++                bounds = row.Current.BoundingRectangle;
++                var listBounds = list.Current.BoundingRectangle;
++                var visible = UiaRect.Intersect(listBounds, bounds);
++                if (row.Current.IsOffscreen || visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0)
++                {
++                    bounds = UiaRect.Empty;
++                    visible = listBounds;
++                }
++                if (!visible.IsEmpty && visible.Width > 0 && visible.Height > 0)
++                    target.Point = new Point((int)Math.Floor(visible.Left + visible.Width / 2),
++                        (int)Math.Floor(visible.Top + visible.Height / 2));
++            }
++            else if (!AtPoint(list.Current.BoundingRectangle, row.Current.BoundingRectangle, target.Point))
+             { issue = SelectionIssue.SearchRowChanged; return null; }
+ 
+             target.SearchBounds = bounds;
+             target.SearchPath = path;
+             target.SelectedDisplayName = Path.GetFileName(path);
+-            target.ImageAnchor = PeekImageAnchor.FromHit(bounds,UiaRect.Empty,target.HitNameCellBounds,target.ShellView);
++            target.ImageAnchor = bounds.IsEmpty ? Rectangle.Empty :
++                PeekImageAnchor.FromHit(bounds,UiaRect.Empty,target.HitNameCellBounds,target.ShellView);
+             issue = SelectionIssue.None;
+             return path;
+         }
+ 
+-        // SendMessageTimeout can fail without setting an error. Do not reuse an earlier access error.
+-        [DllImport("kernel32.dll", EntryPoint = "SetLastError")]
+-        private static extern void ClearLastError(uint error);
++        [DllImport("kernel32.dll")]
++        private static extern SafeWaitHandle OpenProcess(uint access, bool inherit, int processId);
++        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
++        private static extern bool QueryFullProcessImageName(SafeWaitHandle process, uint flags, StringBuilder path, ref int size);
+         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+         private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string type, string title);
+-        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true, CharSet = CharSet.Unicode)]
+-        private static extern IntPtr GetText(IntPtr window, int message, IntPtr size, StringBuilder text,
+-            uint flags, uint timeout, out IntPtr result);
+-        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
+-        private static extern IntPtr ListMessage(IntPtr window, int message, IntPtr w, IntPtr l,
+-            uint flags, uint timeout, out IntPtr result);
+     }
+ }
 diff --git a/src/ShellSelection.cs b/src/ShellSelection.cs
 --- a/src/ShellSelection.cs
 +++ b/src/ShellSelection.cs
-@@ -243,5 +243,3 @@
+@@ -247,9 +247,7 @@ namespace TrackpadForceClick
+                 if (cachedItem == null) return null;
+                 if (!IsSelected(cachedItem)) { issue = SelectionIssue.SelectionPending; return null; }
              }
 -            var browser = LocateBrowser(target);
 -            if (browser == null) { ResetCache(); issue = SelectionIssue.ViewPending; return null; }
 -            string path = ReadSelectedItem(browser, target, out issue);
 +            string path = ReadActiveSelection(target, out issue);
              if (path == null) return null;
-@@ -726,4 +724,11 @@
+             // During activation the UIA selection and ShellWindows.Document can
+             // briefly refer to different items even when both report a single selection.
+@@ -753,6 +751,13 @@ namespace TrackpadForceClick
+             return ReadSelectedItem(browser,target,out issue);
          }
  
 +        internal static string ReadActiveSelection(PreviewTarget target, out SelectionIssue issue)
@@ -52,14 +589,90 @@ diff --git a/src/ShellSelection.cs b/src/ShellSelection.cs
 +
          private static string ReadSelectedItem(object browser, PreviewTarget target, out SelectionIssue issue)
          {
-diff --git a/src/LocalPreviewSevenZip.cs b/src/LocalPreviewSevenZip.cs
---- a/src/LocalPreviewSevenZip.cs
-+++ b/src/LocalPreviewSevenZip.cs
-@@ -60,5 +60,6 @@
-         internal static string SevenZipPath()
+             issue = SelectionIssue.None;
+diff --git a/tests/NetworkPreviewChecks.cs b/tests/NetworkPreviewChecks.cs
+--- a/tests/NetworkPreviewChecks.cs
++++ b/tests/NetworkPreviewChecks.cs
+@@ -114,6 +114,7 @@ namespace TrackpadForceClick
+             }
+         }
+ 
++#if !KEYBOARD_PEEK
+         internal static void RunNetworkSmoke(string directory, string state, string alternate = null)
          {
- #if SURFACE_PEN_PEEK
--            // The pen release uses the machine's installed copy of 7-Zip.
-+            string bundled = BundledSevenZipPath();
-+            if (bundled != null) return bundled;
-             foreach (var location in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
+             Check(PreviewNetwork.IsRemote(directory), "the fixture uses a Windows SMB path or mapped drive");
+@@ -158,6 +159,7 @@ namespace TrackpadForceClick
+                 image.Name == "PowerPointSlideArtwork" && BitmapIs(image.Source as BitmapSource, true)) != null);
+             Console.WriteLine("SMB online preview passed in a native picker and for text, two PDF pages and a rendered 50 MiB PowerPoint.");
+         }
++#endif
+ 
+         internal static void RunNetworkIsolationSmoke()
+         {
+diff --git a/tests/SearchPreviewChecks.cs b/tests/SearchPreviewChecks.cs
+--- a/tests/SearchPreviewChecks.cs
++++ b/tests/SearchPreviewChecks.cs
+@@ -75,6 +75,7 @@ namespace TrackpadForceClick
+             test(SearchResultSelection.AtPoint(list,item,new Point(68,80)), "visible part of a row");
+             test(!SearchResultSelection.AtPoint(list,item,new Point(68,98)) &&
+                 !SearchResultSelection.AtPoint(list,item,new Point(400,80)), "next row and clipped columns");
++#if !KEYBOARD_PEEK
+             var origin = new ExplorerActivation(new IntPtr(11), false, new IntPtr(11), new Point(68,80),
+                 new IntPtr(12), search: SearchSource.Everything);
+             var target = new PreviewTarget { Foreground = new IntPtr(11), ShellView = new IntPtr(12),
+@@ -82,13 +83,15 @@ namespace TrackpadForceClick
+             test(origin.Accept(target), "recognize same search window");
+             target.Search = SearchSource.None;
+             test(!origin.Accept(target),"never switch to a generic explorer surface");
++#endif
+             test(SelectionWakeRetry.Delay(SelectionIssue.SearchRowChanged,1,1) == 0, "do not follow changing results");
+             return total;
+         }
+ 
+         // The caller supplies an isolated portable EXE and a test mode.
+         // Only a named instance and generated EFU records are used.
+-        internal static void SearchSmoke(string executable, string mode)
++        internal static void SearchSmoke(string executable, string mode,
++            Action<IntPtr, AutomationElement, AutomationElementCollection, Dictionary<string,string>> keyboard = null)
+         {
+             bool physical = mode.StartsWith("pointer-", StringComparison.Ordinal);
+             if (physical) mode = mode.Substring(8);
+@@ -108,7 +111,10 @@ namespace TrackpadForceClick
+                 "show_selected_item_in_statusbar="+(status?"1":"0") }, Encoding.ASCII);
+             var data = new StringBuilder("Filename,Size,Date Modified,Date Created,Attributes\r\n");
+             var expected = new Dictionary<string,string>();
+-            foreach (var relative in new[] { @"A\same.txt",@"B\same.txt",@"B\预览 03.txt" })
++            var names = new List<string> { @"A\same.txt", @"B\same.txt", @"B\预览 03.txt" };
++            if (mode == "offscreen")
++                for (int i = 0; i < 96; i++) names.Add(@"C\row-" + i.ToString("D3") + ".txt");
++            foreach (var relative in names)
+             {
+                 string path = Path.Combine(folder,relative);
+                 Directory.CreateDirectory(Path.GetDirectoryName(path));
+@@ -145,6 +151,7 @@ namespace TrackpadForceClick
+                     IntPtr handle = new IntPtr(list.Current.NativeWindowHandle);
+                     Console.WriteLine("Testing {0} {1} {2} {3}", Path.GetFileName(executable),
+                         FileVersionInfo.GetVersionInfo(executable).FileVersion, Native.ClassName(handle), mode);
++                    if (keyboard != null) { keyboard(root, list, rows, expected); return; }
+                     string pinned = null;
+                     PreviewTarget last = null;
+                     foreach (AutomationElement row in rows)
+@@ -180,6 +187,7 @@ namespace TrackpadForceClick
+                         expected.Remove(file);
+                         // Hold a synthetic point fixed so this test never moves the user's cursor.
+                         PreviewPreparation prep;
++#if !KEYBOARD_PEEK
+                         if (physical)
+                         {
+                             // Align only the disposable fixture under the current pointer.
+@@ -200,7 +208,9 @@ namespace TrackpadForceClick
+                             target=origin.CaptureTarget();
+                             Check(prep!=null && target!=null && ShellSelection.SameSource(target),"hold over original result");
+                         }
+-                        else prep = new PreviewPreparation(target,true,ShellSelection.Read,
++                        else
++#endif
++                        prep = new PreviewPreparation(target,true,ShellSelection.Read,
+                             t => Native.DescendantAt(root,t.Point)==t.ShellView && Native.OwnedBy(t.ShellView,process.Id));
+                         var session = Preview.TryOpen(target,prep,Console.WriteLine,null,null);
+                         try

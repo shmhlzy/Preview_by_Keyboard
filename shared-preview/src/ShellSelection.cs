@@ -25,9 +25,13 @@ namespace TrackpadForceClick
             PreviewTarget current = covered
                 ? (Native.GetPhysicalCursorPos(out physicalPoint)
                     ? Preview.CaptureBehindRetainedPreview(physicalPoint, target.CoveringRetainedWindow, target.ForegroundAtDown) : null)
-                : target.DesktopFromPointer ? Preview.CaptureDesktopAtPoint(target.ForegroundAtDown) :
+                : target.Search != SearchSource.None ? SearchResultSelection.Capture(target.Foreground, target.ForegroundAtDown) :
+                  target.DesktopFromPointer ? Preview.CaptureDesktopAtPoint(target.ForegroundAtDown) :
                     target.CommonPicker ? Preview.CapturePickerAtPoint(target.Foreground, target.ForegroundAtDown) :
                     target.ExplorerFromPointer ? Preview.CaptureExplorerAtPoint(target.Foreground,target.ForegroundAtDown) : Preview.Capture();
+            if (target.Search != SearchSource.None && (current == null || current.Search != target.Search || current.SearchPid != target.SearchPid ||
+                current.ShellView != target.ShellView || (!target.SearchBounds.IsEmpty && !target.SearchBounds.Contains(current.Point.X, current.Point.Y))))
+                return false;
             if (target.CommonPicker && (current == null || !current.CommonPicker || current.ShellView != target.ShellView ||
                 (!target.PickerRowBounds.IsEmpty && !target.PickerRowBounds.Contains(current.Point.X, current.Point.Y))))
                 return false;
@@ -182,8 +186,8 @@ namespace TrackpadForceClick
             SelectionIssue issue;
             if (target.CommonPicker)
             {
-                target.PickerPreparedDirectory = CommonPickerSelection.WarmDirectory(target);
-                if (target.PickerPreparedDirectory == null) return null;
+                target.PickerPreparedLocation = CommonPickerSelection.WarmLocation(target);
+                if (target.PickerPreparedLocation == null) return null;
                 AutomationElement editor;
                 return FindItem(target, out issue, out editor);
             }
@@ -228,6 +232,7 @@ namespace TrackpadForceClick
         internal static string Read(PreviewTarget target, AutomationElement cachedItem, out SelectionIssue issue)
         {
             issue = SelectionIssue.None;
+            if (target.Search != SearchSource.None) return SearchResultSelection.Read(target, out issue);
             if (target.DesktopFromPointer) return ReadDesktopHit(target,out issue);
             if (target.ExplorerFromPointer) return ReadExplorerHit(target,cachedItem,out issue);
             if (target.CommonPicker) return ReadPickerHit(target, cachedItem, out issue);
@@ -261,7 +266,7 @@ namespace TrackpadForceClick
             var row = RefreshCachedItem(target, cachedItem, requireSelection: false);
             if (row == null)
             {
-                target.PickerPreparedDirectory = null;
+                target.PickerPreparedLocation = null;
                 AutomationElement editor;
                 row = FindItem(target, out issue, out editor);
             }
@@ -296,7 +301,7 @@ namespace TrackpadForceClick
             // Explorer's virtual item can expose an Edit node long after the
             // real rename box has lost focus. Its existence alone cannot block
             // a press; Peek itself checks the native focused HWND and caret.
-            bool editing = foreground && Native.HasTextInputFocus(target.Foreground);
+            bool editing = foreground && Native.HasTextInputFocus(target.Foreground, target.ShellView);
             if (editing && target.HoverPosition != null) { issue = SelectionIssue.Editing; return null; }
             var focus = editing ? AutomationElement.FocusedElement : null;
             AutomationElement inlineEditor = null;
@@ -315,20 +320,20 @@ namespace TrackpadForceClick
 
             string rowName = row.Name;
             string label = rowName;
+            bool hover = target.HoverPosition != null;
             object doc = null, items = null, selected = null;
             try
             {
                 doc = Get(browser,"Document");
                 if (doc == null) { issue = SelectionIssue.ViewPending; return null; }
                 int count = 0;
-                bool selectedBeforeRead = false;
-                if (target.HoverPosition == null)
+                bool selectedBeforeRead = inlineEditor == null && IsSelected(hit);
+                if (!hover || selectedBeforeRead)
                 {
-                    selectedBeforeRead = inlineEditor == null && IsSelected(hit);
                     items = Call(doc,"SelectedItems");
-                    if (items == null) { issue = SelectionIssue.ViewPending; return null; }
-                    count = Convert.ToInt32(Get(items,"Count"));
-                    if (count > 1) { issue = SelectionIssue.Multiple; return null; }
+                    if (items == null && !hover) { issue = SelectionIssue.ViewPending; return null; }
+                    if (items != null) count = Convert.ToInt32(Get(items,"Count"));
+                    if (count > 1 && !hover) { issue = SelectionIssue.Multiple; return null; }
                     selected = count == 1 ? Call(items,"Item",0) : null;
                 }
                 string selectedName = selected == null ? null : Get(selected,"Name") as string;
@@ -352,8 +357,9 @@ namespace TrackpadForceClick
 
                 // A virtual folder can contain several rows with the same display
                 // name. For a press, resolve such a row via its own selection.
-                string folderPath = target.HoverPosition == null ? ExplorerFolderPath(doc) : null;
-                bool canMapIndex = target.HoverPosition != null || IsExplorerFileSystemFolder(folderPath);
+                string folderPath = ExplorerFolderPath(doc);
+                bool physicalFolder = IsExplorerFileSystemFolder(folderPath);
+                bool canMapIndex = physicalFolder && !HasGroupAncestor(hit);
                 int index;
                 bool numericIndex = Int32.TryParse(row.AutomationId,System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture,out index) && index >= 0;
@@ -368,12 +374,13 @@ namespace TrackpadForceClick
                 // ParseName is relative to this tab's folder. It does not walk a large
                 // directory or guess a file type from its extension. An ambiguous
                 // hidden-extension name falls through to selecting the exact UIA row.
-                if (pointed == null && canMapIndex) pointed = ParseExplorerItem(doc,label,target,folderPath);
+                if (pointed != null && hover && (pointed.NativeOnly || pointed.NeedsPrivatePreview(target))) pointed = null;
+                if (pointed == null && physicalFolder) pointed = ParseExplorerItem(doc,label,target,folderPath);
                 if (target.CoveredSelectionFallback)
                 {
                     issue = SelectionIssue.SelectionPending; return null;
                 }
-                if (target.HoverPosition != null)
+                if (hover)
                 {
                     if (pointed == null) { issue = SelectionIssue.ProviderPending; return null; }
                     return BindWithImageAnchor(target, pointed, row.BoundingRectangle);
@@ -427,6 +434,19 @@ namespace TrackpadForceClick
             finally { Release(selected); Release(items); Release(doc); }
         }
 
+        private static bool HasGroupAncestor(AutomationElement row)
+        {
+            var walker = TreeWalker.RawViewWalker;
+            var item = walker.GetParent(row);
+            for (int depth = 0; item != null && depth < 18; depth++, item = walker.GetParent(item))
+            {
+                ControlType type = item.Current.ControlType;
+                if (type == ControlType.Group) return true;
+                if (type == ControlType.List || type == ControlType.DataGrid || type == ControlType.Window) break;
+            }
+            return false;
+        }
+
         private static string BindWithImageAnchor(PreviewTarget target, ShellPreviewItem item, System.Windows.Rect bounds)
         {
             string file = ShellPreviewItem.Bind(target, item);
@@ -475,23 +495,29 @@ namespace TrackpadForceClick
 
         internal static string NameColumn(AutomationElement item)
         {
+            return ColumnValue(item, "System.ItemNameDisplay");
+        }
+
+        internal static string ColumnValue(AutomationElement item, string property)
+        {
             var cell = item.FindFirst(TreeScope.Descendants,new PropertyCondition(
-                AutomationElement.AutomationIdProperty,"System.ItemNameDisplay"));
+                AutomationElement.AutomationIdProperty,property));
             if (cell == null) return null;
             // The cell's Name can be the localized column caption ("名称").
-            // Only use a value or displayed text from inside that named column.
+            // Only use the value or displayed text from that named column.
             object valuePattern;
             if (cell.TryGetCurrentPattern(ValuePattern.Pattern,out valuePattern))
             {
                 string value = ((ValuePattern)valuePattern).Current.Value;
-                if (!string.IsNullOrWhiteSpace(value)) return value;
+                return string.IsNullOrWhiteSpace(value) ? null : value;
             }
+            if (cell.Current.ControlType == ControlType.Text) return cell.Current.Name;
             var text = cell.FindFirst(TreeScope.Descendants,new PropertyCondition(
                 AutomationElement.ControlTypeProperty,ControlType.Text));
             return text == null ? null : text.Current.Name;
         }
 
-        private static string ExplorerFolderPath(object document)
+        internal static string ExplorerFolderPath(object document)
         {
             object folder = null, self = null;
             try
@@ -499,6 +525,13 @@ namespace TrackpadForceClick
                 folder = Get(document,"Folder");
                 self = folder == null ? null : Get(folder,"Self");
                 return self == null ? null : Get(self,"Path") as string;
+            }
+            catch (COMException) { return null; }
+            catch (MissingMemberException) { return null; }
+            catch (TargetInvocationException ex)
+            {
+                if (ex.InnerException is COMException || ex.InnerException is MissingMemberException) return null;
+                throw;
             }
             finally { Release(self); Release(folder); }
         }
@@ -514,7 +547,7 @@ namespace TrackpadForceClick
         {
             if (document == null || string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
                 name == "." || name == "..") return null;
-            object folder = null, parsed = null, self = null;
+            object folder = null, parsed = null;
             try
             {
                 folder = Get(document,"Folder");
@@ -526,12 +559,6 @@ namespace TrackpadForceClick
                 // A search/library view may contain identically named items from
                 // different directories. In such views use the actual selected row.
                 if (item.NativeOnly) return null;
-                if (folderPath == null)
-                {
-                    self=Get(folder,"Self");
-                    if (self == null) return null;
-                    folderPath=Get(self,"Path") as string;
-                }
                 string actualParent=Path.GetDirectoryName(item.FilePath);
                 if (string.IsNullOrEmpty(folderPath) || string.IsNullOrEmpty(actualParent) ||
                     !string.Equals(folderPath.TrimEnd('\\','/'),actualParent.TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase)) return null;
@@ -540,7 +567,7 @@ namespace TrackpadForceClick
             }
             catch (COMException) { return null; }
             catch (TargetInvocationException e) { if (e.InnerException is COMException) return null; throw; }
-            finally { Release(self); Release(parsed); Release(folder); }
+            finally { Release(parsed); Release(folder); }
         }
 
         // For the desktop, the physical hit remains meaningful while Explorer's
