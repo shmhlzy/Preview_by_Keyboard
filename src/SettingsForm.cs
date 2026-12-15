@@ -30,13 +30,15 @@ namespace KeyboardPeek
         private readonly ShortcutBox shortcut;
         private readonly RadioButton hold, keep;
         private readonly CheckBox closeOnFocusLoss, startOnLogin;
+        private readonly Button removeStartup = Command("移除启动项…");
+        private readonly Label startupHint = Label("自启后直接移动或删除会留下启动项。请先移除，旧版清理见 README.md。");
         private readonly Func<Hotkey, string> probe;
         private readonly Func<Settings, bool?, string> save;
         private Settings savedOptions = Settings.Defaults;
         private Font bodyFont, titleFont, shortcutFont;
         private int layoutDpi;
 
-        internal SettingsForm(Icon icon, Func<Hotkey, string> probe, Func<Settings, bool?, string> save)
+        internal SettingsForm(Icon icon, Func<Hotkey, string> probe, Func<Settings, bool?, string> save, StartupRegistration registration = null)
         {
             this.probe = probe;
             this.save = save;
@@ -69,11 +71,24 @@ namespace KeyboardPeek
             modes.Controls.Add(keep);
             closeOnFocusLoss = new CheckBox { Text = "保留的预览失焦时自动关闭", AutoSize = true };
             startOnLogin = new CheckBox { Text = "登录 Windows 后自动启动", AutoSize = true };
+            var startup = registration ?? new StartupRegistration(Application.ExecutablePath);
+            removeStartup.Name = "RemoveStartup";
+            removeStartup.Click += delegate {
+                if (startup.ShowCleanup(this))
+                {
+                    startOnLogin.Enabled = true;
+                    startOnLogin.Checked = false;
+                    ShowStatus("当前包的登录启动项已移除，无需再点保存。", false);
+                }
+            };
+            startupHint.ForeColor = SystemColors.GrayText;
+            var loginRow = FlowRow();
+            loginRow.Controls.AddRange(new Control[] { startOnLogin, removeStartup });
             keep.CheckedChanged += delegate { closeOnFocusLoss.Enabled = keep.Checked; };
 
             content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             foreach (Control control in new Control[] { title, introduction, shortcutCaption, shortcutRow, status,
-                modes, closeOnFocusLoss, keepHint, startOnLogin })
+                modes, closeOnFocusLoss, keepHint, loginRow, startupHint })
             {
                 int row = content.RowCount++;
                 content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -93,10 +108,9 @@ namespace KeyboardPeek
             };
             resetButton.Click += delegate
             {
-                if (!TrySave(Settings.Defaults, false)) return;
+                if (!TrySave(Settings.Defaults, startOnLogin.Enabled ? (bool?)false : null)) return;
                 DisplayOptions(Settings.Defaults);
                 startOnLogin.Checked = false;
-                startOnLogin.Enabled = true;
                 ShowStatus("已恢复默认设置。", false);
             };
             resetButton.Anchor = AnchorStyles.Left;
@@ -201,8 +215,10 @@ namespace KeyboardPeek
             hold.Margin = new Padding(0, 0, Dip(16), Dip(4));
             keep.Margin = Below(4);
             closeOnFocusLoss.Margin = Below(10);
-            keepHint.Margin = Below(9);
-            foreach (Button button in new[] { editShortcut, doneShortcut, check, resetButton, saveButton })
+            keepHint.Margin = Below(5);
+            startOnLogin.Margin = new Padding(0, Dip(6), Dip(16), Dip(4));
+            removeStartup.Margin = Below(5);
+            foreach (Button button in new[] { editShortcut, doneShortcut, check, resetButton, saveButton, removeStartup })
             {
                 button.MinimumSize = new Size(Dip(88), Dip(29));
                 button.Padding = new Padding(Dip(9), Dip(3), Dip(9), Dip(3));
@@ -276,10 +292,10 @@ namespace KeyboardPeek
         internal void LoadOptions(Settings settings, string notice, StartupState? login = StartupState.Disabled)
         {
             DisplayOptions(settings);
-            startOnLogin.Enabled = login.HasValue;
-            startOnLogin.Checked = login.HasValue && login.Value != StartupState.Disabled;
+            startOnLogin.Enabled = login.HasValue && login.Value != StartupState.OtherPath;
+            startOnLogin.Checked = login == StartupState.Enabled;
             string hint = login == StartupState.OtherPath
-                ? "登录启动项指向旧位置。点「保存」后会使用当前程序。"
+                ? "同名启动项不属于当前便携包。请按 README.md 核对，保存不会改动它。"
                 : "点「编辑快捷键」录入新的组合。";
             ShowStatus(notice ?? hint, notice != null);
         }

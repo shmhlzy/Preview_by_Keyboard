@@ -4,7 +4,9 @@
 
 比如给邮件加附件时，几份报价单的名字只差一个日期。你可以在「打开」窗口里逐个预览，用方向键换文件，找到要发的那份再点「打开」。
 
-**[下载 0.3.1 便携版（Windows x64）](https://github.com/shmhlzy/Preview_by_Keyboard/releases/download/v0.3.1/KeyboardPeek-0.3.1-Windows-x64-Portable.zip)** · [最新版本](https://github.com/shmhlzy/Preview_by_Keyboard/releases/latest) · [更新日志](https://github.com/shmhlzy/Preview_by_Keyboard/releases)
+**[下载 0.3.2 便携版（Windows x64）](https://github.com/shmhlzy/Preview_by_Keyboard/releases/download/v0.3.2/KeyboardPeek-0.3.2-Windows-x64-Portable.zip)** · [最新版本](https://github.com/shmhlzy/Preview_by_Keyboard/releases/latest) · [更新日志](https://github.com/shmhlzy/Preview_by_Keyboard/releases)
+
+[怎么升级、移动或卸载？](#cleanup) · [旧文件夹已经删了怎么办？](#manual-cleanup)
 
 ## 第一次用
 
@@ -40,6 +42,32 @@
 - **开机自启**　勾选「登录 Windows 后自动启动」，点「保存」。下次登录时程序会直接进托盘。默认关闭。
 - **恢复默认设置**　点左下角的「恢复默认设置」，快捷键会回到 `Ctrl + Alt + 空格`，预览改回松手收起。失焦关闭和登录自启也会一起关掉。
 
+<a id="cleanup"></a>
+## 升级、移动或卸载
+
+**只想在原位置升级？** 先从托盘退出，把新版完整解压到原文件夹。只要 `KeyboardPeek.exe` 的完整路径和文件名没变，普通登录自启就能沿用，不用每次移除。
+
+**准备换目录或删掉程序？** 登录启动项存在 Windows 里，直接删除文件夹会把它留在原地。如果开过自启，建议按下面的顺序操作。
+
+1. 双击托盘图标打开设置，点「登录 Windows 后自动启动」旁的 **移除启动项…**。
+2. 核对弹窗里的程序路径。如果是要移走的那一份，点「是」。程序会移除当前账户中指向这个 EXE 的登录命令及配套启动状态，再复查一次。移除会立即生效，不需要再点「保存」，也不会保存还没改完的快捷键或预览选项。
+3. 从托盘退出，再移动或删除文件夹。移动后从新位置打开程序。需要自启时，重新勾选「登录 Windows 后自动启动」，点「保存」。
+
+也可以按住 **Shift** 双击 `KeyboardPeek.exe`，或在程序目录运行 `.\KeyboardPeek.exe --cleanup`，直接进入移除流程。只检查当前这一份。其他目录的同名命令、无法识别的记录和单独留下的启动状态都不会自动删除。
+
+旧版没有「移除启动项」按钮时，可以在原目录运行旧版，取消勾选「登录 Windows 后自动启动」并点「保存」，再从托盘退出。原程序已经删掉时，按下面的步骤手动核对。
+
+<a id="manual-cleanup"></a>
+### 旧文件夹已经删了，任务管理器还有一项？
+
+`KeyboardPeek` 只使用普通登录启动，不会创建管理员计划任务，也不会在 Program Files 里存放启动副本。只需核对以下两处。改注册表前，可以先选中相关键，用「文件」→「导出」备份。
+
+1. 按 Win + R，输入 `regedit`。打开 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`。在右侧找 `KeyboardPeek`，数据应类似 `"D:\旧目录\KeyboardPeek.exe" --tray`。仅在确认路径已经不用时，删除右侧这一条值。**不要删除整个 Run 键，也不要动还在使用的路径。**
+2. 如果对应的登录命令已经不存在，打开 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`。有同名旧状态时，只删除右侧的 `KeyboardPeek`。这条状态记录本身不会运行程序。
+3. 重新打开任务管理器的「启动应用」核对。点「禁用」只会停用启动项。要是自己在 `shell:startup` 里放过快捷方式，再检查一次它指向的路径。
+
+快捷键和预览偏好保存在 EXE 旁边的 `KeyboardPeek.settings`。想留着下次用，请在删除文件夹前先备份这个文件。
+
 ## 常见问题
 
 **按了没反应？**
@@ -69,7 +97,7 @@
 
 **升级时怎么保留设置？**
 
-先从托盘退出旧版。把新版完整解压到新文件夹，再把旧版 EXE 旁边的 `KeyboardPeek.settings` 复制过去。用过登录自启的话，在新位置运行后确认自启选项已勾选，再点一次「保存」来更新启动路径。
+同目录升级前，先从托盘退出，备份 EXE 旁边的 `KeyboardPeek.settings`，再将新版完整解压到原目录。换电脑或换文件夹时，也把这个设置文件带上。登录自启跟着路径走，换位置前请先[移除原来的启动项](#cleanup)。
 
 从早期版本升级时，如果快捷键只用了 Alt 这一个修饰键（例如 `Alt + Q`），程序会把它换回默认的 `Ctrl + Alt + 空格`，其他预览设置照旧。
 

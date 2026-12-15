@@ -12,11 +12,17 @@ namespace KeyboardPeek
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string ValueName = "KeyboardPeek";
         private const int MaximumCommandLength = 260;
-        private readonly string key, command;
+        private readonly string key, command, executable;
+
+        internal bool ShowCleanup(System.Windows.Forms.IWin32Window owner)
+        {
+            return StartupCleanup.Show(owner, executable, key);
+        }
 
         internal StartupRegistration(string executable, string key = RunKey)
         {
             this.key = key;
+            this.executable = executable;
             command = TrackpadForceClick.Preview.QuoteItemPath(Path.GetFullPath(executable)) + " " + TrayArgument;
         }
 
@@ -30,6 +36,8 @@ namespace KeyboardPeek
         internal void Save(bool enabled, Action saveSettings)
         {
             var before = ReadValue();
+            if (before != null && !IsCurrent(before))
+                throw new IOException("同名启动项不属于当前便携包，已保留。请按 README.md 手动核对。");
             if (enabled && command.Length > MaximumCommandLength)
                 throw new IOException("程序路径过长，请移至较短的路径后再启用登录启动。");
 
@@ -58,8 +66,10 @@ namespace KeyboardPeek
 
         private bool IsCurrent(RunValue value)
         {
-            return value != null && value.Kind == RegistryValueKind.String &&
-                string.Equals(value.Data as string, command, StringComparison.OrdinalIgnoreCase);
+            string text = value == null ? null : value.Data as string;
+            return text != null && value.Kind == RegistryValueKind.String &&
+                text.EndsWith(" " + TrayArgument, StringComparison.Ordinal) &&
+                string.Equals(text, command, StringComparison.OrdinalIgnoreCase);
         }
 
         private RunValue ReadValue()

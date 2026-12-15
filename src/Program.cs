@@ -10,8 +10,8 @@ using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle(KeyboardPeek.Program.Title)]
 [assembly: AssemblyProduct("KeyboardPeek")]
-[assembly: AssemblyVersion("0.3.1.0")]
-[assembly: AssemblyFileVersion("0.3.1.0")]
+[assembly: AssemblyVersion("0.3.2.0")]
+[assembly: AssemblyFileVersion("0.3.2.0")]
 
 namespace KeyboardPeek
 {
@@ -24,6 +24,13 @@ namespace KeyboardPeek
         {
             if (LocalPreviewPdf.RunWorkerIfRequested(args)) return;
             if (LocalPreviewDwg.RunWorkerIfRequested(args)) return;
+            if ((args.Length == 1 && args[0] == "--cleanup") ||
+                (args.Length == 0 && (Control.ModifierKeys & Keys.Shift) != 0))
+            {
+                Application.EnableVisualStyles();
+                StartupCleanup.Show(null, Application.ExecutablePath);
+                return;
+            }
             bool trayOnly = Array.IndexOf(args, StartupRegistration.TrayArgument) >= 0;
             bool first;
             using (var instance = new Mutex(true, @"Local\KeyboardPeek", out first))
@@ -103,7 +110,7 @@ namespace KeyboardPeek
         {
             if (settings == null)
             {
-                settings = new SettingsForm(icon, hotkeys.Probe, ApplySettings);
+                settings = new SettingsForm(icon, hotkeys.Probe, ApplySettings, startup);
                 settings.VisibleChanged += delegate { RefreshScope(); };
             }
             if (!settings.Visible)
