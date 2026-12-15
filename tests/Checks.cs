@@ -54,6 +54,8 @@ namespace KeyboardPeek
                 else if (args.Length == 1 && args[0] == "--picker-offscreen") CheckPickerOffscreen();
                 else if (args.Length == 4 && args[0] == "--keyboard-search-smoke")
                     CheckKeyboardSearch(args[1], args[2], args[3]);
+                else if (args.Length == 2 && args[0] == "--image-limit-smoke")
+                    LocalPreviewChecks.ImageLimitSmoke(Path.GetFullPath(args[1]));
                 else if (args.Length == 2 && args[0] == "--cad-preview-smoke")
                     LocalPreviewChecks.RunCadSmoke(Path.GetFullPath(args[1]));
                 else if (args.Length == 2 && args[0] == "--template-preview-smoke")
@@ -78,9 +80,10 @@ namespace KeyboardPeek
                         LocalPreviewChecks.RunIssues() + LocalPreviewChecks.RunVisio() + LocalPreviewChecks.RunPowerPoint() +
                         LocalPreviewChecks.RunCloudMetadata() + ExplorerIdentityChecks.Run() +
                         LocalPreviewChecks.RunTemplates() + LocalPreviewChecks.RunCad() + LocalPreviewChecks.RunCadViews() +
-                        LocalPreviewChecks.RunSearchLists() + LocalPreviewChecks.RunNetwork();
+                        LocalPreviewChecks.RunSearchLists() + LocalPreviewChecks.RunNetwork() +
+                        LocalPreviewChecks.RunImageLimits();
                 }
-                else throw new ArgumentException("Expected --interactive, --settings, --startup <app>, --desktop, --pdf-placement, --picker-search, --picker-offscreen, --keyboard-search-smoke <Everything.exe> <everything|blocked> <columns|hidden|offscreen>, --cad-preview-smoke <samples>, --template-preview-smoke <file>, --network-preview-isolation, --preview-formats, --pdf-worker <app>, --dwg-worker <app>, --layout [image directory], or no arguments.");
+                else throw new ArgumentException("Expected --interactive, --settings, --startup <app>, --desktop, --pdf-placement, --picker-search, --picker-offscreen, --keyboard-search-smoke <Everything.exe> <everything|blocked> <columns|hidden|offscreen>, --image-limit-smoke <samples>, --cad-preview-smoke <samples>, --template-preview-smoke <file>, --network-preview-isolation, --preview-formats, --pdf-worker <app>, --dwg-worker <app>, --layout [image directory], or no arguments.");
                 Console.WriteLine("{0} checks passed.", checks);
                 return 0;
             }

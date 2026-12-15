@@ -4,7 +4,7 @@
 
 比如给邮件加附件时，几份报价单的名字只差一个日期。你可以在「打开」窗口里逐个预览，用方向键换文件，找到要发的那份再点「打开」。
 
-**[下载 0.3.0 便携版（Windows x64）](https://github.com/shmhlzy/Preview_by_Keyboard/releases/download/v0.3.0/KeyboardPeek-0.3.0-Windows-x64-Portable.zip)** · [最新版本](https://github.com/shmhlzy/Preview_by_Keyboard/releases/latest) · [更新日志](https://github.com/shmhlzy/Preview_by_Keyboard/releases)
+**[下载 0.3.1 便携版（Windows x64）](https://github.com/shmhlzy/Preview_by_Keyboard/releases/download/v0.3.1/KeyboardPeek-0.3.1-Windows-x64-Portable.zip)** · [最新版本](https://github.com/shmhlzy/Preview_by_Keyboard/releases/latest) · [更新日志](https://github.com/shmhlzy/Preview_by_Keyboard/releases)
 
 ## 第一次用
 
@@ -54,6 +54,14 @@
 - Everything 1.3 可以开启「状态栏显示选中内容」，确认窗口底部显示的是含文件名的完整路径。
 - 在 Windows「打开」或「另存为」窗口里搜索时，遇到同名文件，可以切到「详细信息」视图，勾选「文件夹」列。
 
+**手机拍的两亿像素照片能看吗？**
+
+可以。比如 16,320 × 12,240 的照片约有 2 亿像素。只要文件大小也在 100 MB 以内，程序就会尝试按窗口大小解码。
+
+单张图片最多 **2.56 亿像素**，文件最大 **100 MB**（100,000,000 字节）。刚好达到上限也能预览。超出其中一项，窗口会显示「图片过大」，并说明超出的是像素数还是文件大小。
+
+如果 RAW 原片超限，程序会尝试显示相机存进文件里的 JPEG 预览图，成功时会在底部标注「仅显示内嵌图」。内嵌图最多 24 MiB、8,000 万像素。
+
 **为什么有时只能看到缩略图或文件属性？**
 
 - **云文件**　只保存在云端时，预览会显示同步状态和属性。想看内容，先把文件下载到本机。
@@ -95,4 +103,4 @@
 
 ## 源码与许可
 
-KeyboardPeek 采用 MIT 许可证。预览代码来自 TrackpadForceClick 2.6.2，已随本仓库提供。[MIT 许可证](LICENSE) · [预览源码说明](shared-preview/README.md) · [第三方许可](THIRD-PARTY-NOTICES.txt) · [CAD 依赖](CAD-DEPENDENCIES.txt)
+KeyboardPeek 采用 MIT 许可证。预览代码来自 TrackpadForceClick 2.6.3，已随本仓库提供。[MIT 许可证](LICENSE) · [预览源码说明](shared-preview/README.md) · [第三方许可](THIRD-PARTY-NOTICES.txt) · [CAD 依赖](CAD-DEPENDENCIES.txt)

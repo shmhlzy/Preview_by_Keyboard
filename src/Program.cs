@@ -10,8 +10,8 @@ using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle(KeyboardPeek.Program.Title)]
 [assembly: AssemblyProduct("KeyboardPeek")]
-[assembly: AssemblyVersion("0.3.0.0")]
-[assembly: AssemblyFileVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.3.1.0")]
+[assembly: AssemblyFileVersion("0.3.1.0")]
 
 namespace KeyboardPeek
 {

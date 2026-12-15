@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $workspace = Split-Path -Parent $PSScriptRoot
-$dependencyZip = Join-Path $workspace 'GitHub\TrackpadForceClick-Public\release\TrackpadForceClick-2.6.2-Windows-x64-Portable.zip'
+$dependencyZip = Join-Path $workspace 'GitHub\TrackpadForceClick-Public\release\TrackpadForceClick-2.6.3-Windows-x64-Portable.zip'
 if (!$SevenZipDirectory -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'tools\7-Zip\7z.exe') -PathType Leaf)) {
     $SevenZipDirectory = Join-Path $PSScriptRoot 'tools\7-Zip'
 }
