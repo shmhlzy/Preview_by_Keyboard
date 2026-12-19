@@ -56,6 +56,8 @@ if ($Tests) {
     & $compiler @compilerArgs '/target:exe' '/main:KeyboardPeek.Checks' "/out:$checks" @sources @checkSources
     if ($LASTEXITCODE -ne 0) { throw 'KeyboardPeek checks could not be compiled.' }
     Copy-Item -LiteralPath $cadRuntime -Destination $checksFolder -Force
+    & $checks --sync-preview
+    if ($LASTEXITCODE) { throw "Preview sync checks failed." }
     & $checks
     if ($LASTEXITCODE -ne 0) { throw 'KeyboardPeek checks failed.' }
     & $checks --pdf-worker $app

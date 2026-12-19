@@ -26,7 +26,7 @@ namespace TrackpadForceClick
         {
             internal IntPtr Window;
             internal int ProcessId;
-            internal string ClassName;
+            internal string ClassName, Image;
             internal object SearchPrograms;
             internal SearchSource Source;
         }
@@ -58,9 +58,10 @@ namespace TrackpadForceClick
                 Native.GetAncestor(hit, 2) != root || !Native.IsWindowVisible(hit)) return null;
             uint pid;
             if (Native.GetWindowThreadProcessId(root, out pid) == 0 || !Native.OwnedBy(hit, (int)pid)) return null;
-            var source = Identify(ReadProcessImage((int)pid), Native.ClassName(root));
+            string image = ReadProcessImage((int)pid);
+            var source = Identify(image, Native.ClassName(root));
             if (source == SearchSource.None) return null;
-            return CreateTarget(root, foregroundAtDown, hit, (int)pid, source, point);
+            return CreateTarget(root, foregroundAtDown, hit, (int)pid, source, point, image);
         }
 
         internal static PreviewTarget CaptureKeyboard(IntPtr root)
@@ -70,7 +71,8 @@ namespace TrackpadForceClick
             if (!IsEverythingWindow(windowClass)) return null;
             uint pid;
             if (Native.GetWindowThreadProcessId(root, out pid) == 0) return null;
-            SearchSource source = IdentifyKeyboardWindow(root, (int)pid, windowClass);
+            var window = IdentifyKeyboardWindow(root, (int)pid, windowClass);
+            var source = window.Source;
             if (source == SearchSource.None) return null;
             IntPtr list = Native.SingleVisibleChild(root, IsList, null);
             Native.Rect bounds;
@@ -79,28 +81,28 @@ namespace TrackpadForceClick
                 bounds.Left >= bounds.Right || bounds.Top >= bounds.Bottom) return null;
             var point = new Point(bounds.Left + (bounds.Right - bounds.Left) / 2,
                 bounds.Top + (bounds.Bottom - bounds.Top) / 2);
-            var target = CreateTarget(root, root, list, (int)pid, source, point);
+            var target = CreateTarget(root, root, list, (int)pid, source, point, window.Image);
             target.KeyboardSelection = true;
             return target;
         }
 
-        private static SearchSource IdentifyKeyboardWindow(IntPtr root, int pid, string windowClass)
+        private static WindowIdentity IdentifyKeyboardWindow(IntPtr root, int pid, string windowClass)
         {
             object searchPrograms = null;
             var cached = lastKeyboardWindow;
             if (cached != null && cached.Window == root && cached.ProcessId == pid &&
                 cached.ClassName == windowClass && ReferenceEquals(cached.SearchPrograms, searchPrograms))
-                return cached.Source;
-            var source = Identify(ReadProcessImage(pid), windowClass);
+                return cached;
+            string image = ReadProcessImage(pid);
             lastKeyboardWindow = new WindowIdentity { Window = root, ProcessId = pid, ClassName = windowClass,
-                SearchPrograms = searchPrograms, Source = source };
-            return source;
+                SearchPrograms = searchPrograms, Image = image, Source = Identify(image, windowClass) };
+            return lastKeyboardWindow;
         }
 
         private static PreviewTarget CreateTarget(IntPtr root, IntPtr foregroundAtDown, IntPtr list,
-            int pid, SearchSource source, Point point)
+            int pid, SearchSource source, Point point, string image)
         {
-            return new PreviewTarget { Search = source, SearchPid = pid, ShellView = list, Hit = list,
+            return new PreviewTarget { Search = source, SearchPid = pid, SearchImage = image, ShellView = list, Hit = list,
                 Foreground = root, ForegroundAtDown = foregroundAtDown, Point = point };
         }
 
@@ -320,6 +322,11 @@ namespace TrackpadForceClick
             if (target.Search == SearchSource.None || !Native.OwnedBy(target.Foreground,target.SearchPid) ||
                 !Native.OwnedBy(target.ShellView,target.SearchPid) || !Native.IsWindowVisible(target.ShellView) ||
                 Native.GetAncestor(target.ShellView,2) != target.Foreground) return null;
+            string currentImage = PreviewPipe.ProcessImage(target.SearchPid);
+            if (string.IsNullOrEmpty(currentImage) ||
+                !string.Equals(currentImage, target.SearchImage, StringComparison.OrdinalIgnoreCase) ||
+                Identify(currentImage, Native.ClassName(target.Foreground)) != target.Search)
+            { issue = SelectionIssue.SearchRowChanged; return null; }
             if (Native.HasTextInputFocus(target.Foreground,target.ShellView))
             { issue = SelectionIssue.Editing; return null; }
 
@@ -358,7 +365,8 @@ namespace TrackpadForceClick
             if (path == null) { issue = SelectionIssue.SearchPathUnavailable; return null; }
             if (target.SearchPath != null && !string.Equals(path,target.SearchPath,StringComparison.Ordinal))
             { issue = SelectionIssue.SearchRowChanged; return null; }
-            if (row.Current.Name != name)
+            if (!Native.OwnedBy(target.Foreground, target.SearchPid) || !Native.OwnedBy(target.ShellView, target.SearchPid) ||
+                Native.GetAncestor(target.ShellView, 2) != target.Foreground || row.Current.Name != name)
             { issue = SelectionIssue.SearchRowChanged; return null; }
             if (target.KeyboardSelection)
             {

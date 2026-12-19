@@ -30,9 +30,9 @@ namespace KeyboardPeek
             Check(LocalPreviewSevenZip.SevenZipPath(false, () => "bundled-archive-tool", folder => null)
                 == "bundled-archive-tool", "normal archive listings keep the bundled tool");
 
-            Check(LocalPreviewDwg.WorkerFailure(true, new UnauthorizedAccessException()) == LocalPreviewIssue.NetworkUnreadable,
+            Check(LocalPreviewDwg.WorkerFailure(new UnauthorizedAccessException(), true) == LocalPreviewIssue.NetworkUnreadable,
                 "a denied remote DWG read is reported as unreadable");
-            Check(LocalPreviewDwg.WorkerFailure(true, new InvalidDataException()) == LocalPreviewIssue.DwgRenderFailed,
+            Check(LocalPreviewDwg.WorkerFailure(new InvalidDataException(), true) == LocalPreviewIssue.DwgRenderFailed,
                 "a malformed remote drawing remains a render failure");
         }
     }

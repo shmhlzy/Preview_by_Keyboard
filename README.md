@@ -4,9 +4,27 @@
 
 比如给邮件加附件时，几份报价单的名字只差一个日期。你可以在「打开」窗口里逐个预览，用方向键换文件，找到要发的那份再点「打开」。
 
-**[下载 0.3.2 便携版（Windows x64）](https://github.com/shmhlzy/Preview_by_Keyboard/releases/download/v0.3.2/KeyboardPeek-0.3.2-Windows-x64-Portable.zip)** · [最新版本](https://github.com/shmhlzy/Preview_by_Keyboard/releases/latest) · [更新日志](https://github.com/shmhlzy/Preview_by_Keyboard/releases)
+**[下载 0.3.3 便携版（Windows x64）](https://github.com/shmhlzy/Preview_by_Keyboard/releases/download/v0.3.3/KeyboardPeek-0.3.3-Windows-x64-Portable.zip)** · [最新版本](https://github.com/shmhlzy/Preview_by_Keyboard/releases/latest) · [更新日志](https://github.com/shmhlzy/Preview_by_Keyboard/releases)
 
 [怎么升级、移动或卸载？](#cleanup) · [旧文件夹已经删了怎么办？](#manual-cleanup)
+
+## 0.3.3 更新了什么？
+
+这个独立版同步了 [UnifiedPeek 0.5.5](https://github.com/shmhlzy/UnifiedPeek/releases/tag/v0.5.5) 的文件预览。默认快捷键仍是 Ctrl + Alt + 空格。选中一项后按住预览、松开收起，或到设置里改成按一下保留。快捷键编辑、保存和失焦关闭的用法不变。
+
+- **Office 文档**　改进 Wingdings 系列符号、复选框、下拉选项和项目符号的显示。本机缺字时，部分 Word 和 PowerPoint 文件可以使用文档内嵌字体，不会把字体装进系统。复杂表单仍可能简化。
+- **大文件和图纸**　修复了 PowerPoint 细长图片的缩放问题，限制图片缓存和旧版 Excel 的重复读取。DWG 高清重绘会先核对组件。Visio 扩展图元交给单独的普通权限进程处理，失败时尽量保留已有的图片或文字。
+- **日常操作**　减少预览展开、收起时的拖慢和抖动。改进网络文件、压缩包目录、搜索结果和文件选择框的等待与取消。遇到同名项目或列表变化时，无法核实目标就放弃这次预览。
+
+### 怎么切换到 PowerToys Peek？
+
+在设置里选「按下预览，松开保留」，点「保存」，再用快捷键预览选中的项目。在资源管理器或桌面里，等内容加载完成，符合条件的窗口右下角会出现「用 PowerToys Peek 预览」。需要安装 PowerToys 并启用 Peek。
+
+普通图片、文档、音视频、压缩包、没有扩展名的文件和文件夹都可以尝试。点击后会再次核对原来的目标。确认 Peek 显示了该项，内置窗口才会收起。打开失败或约 8 秒仍未确认，可以在原窗口重试。
+
+只显示文件属性时也可以保留这个窗口。仅当普通属性窗口创建失败且来源和文件状态都能核实时，程序才尝试自动打开 Peek。系统文件选择框、Everything 搜索结果、虚拟项目、未完整下载的云文件，以及已知加密、损坏、超限或读取出错的项目，都不会交给 Peek。
+
+**权限说明**　仍只提供普通登录自启。如果手动以管理员身份运行，只查找 Program Files 下的 Peek，再由普通权限助手打开。此时外部压缩包工具只用系统 tar。
 
 ## 第一次用
 
@@ -33,7 +51,7 @@
 | CAD | DWG、DWT 有缩略图时会先显示，高清图画好后自动替换。DXF 可以直接看图，DWF、DWFx 可以翻看文件里保存的图纸页。 |
 | 压缩包、文件夹 | 压缩包可以看目录，文件夹可以看大小以及包含多少个文件和子文件夹。 |
 
-这些格式都能用内置预览查看。PowerToys Peek 是可选的，装好后可以接手部分其他文件的预览。
+这些格式都能用内置预览查看。PowerToys Peek 是可选的，装好后也能从已保留的预览窗口切换过去。
 
 ## 常用设置
 
@@ -131,4 +149,4 @@
 
 ## 源码与许可
 
-KeyboardPeek 采用 MIT 许可证。预览代码来自 TrackpadForceClick 2.6.3，已随本仓库提供。[MIT 许可证](LICENSE) · [预览源码说明](shared-preview/README.md) · [第三方许可](THIRD-PARTY-NOTICES.txt) · [CAD 依赖](CAD-DEPENDENCIES.txt)
+KeyboardPeek 采用 MIT 许可证。预览代码已同步到 [UnifiedPeek 0.5.5](https://github.com/shmhlzy/UnifiedPeek/releases/tag/v0.5.5)，已随本仓库提供。[MIT 许可证](LICENSE) · [预览源码说明](shared-preview/README.md) · [第三方许可](THIRD-PARTY-NOTICES.txt) · [CAD 依赖](CAD-DEPENDENCIES.txt)
